@@ -26,7 +26,7 @@
   {% set path = "__nav_" ~ loop.index %}
   <li class="md-nav__item">
     {{ item.render(nav_item, path, 1) }}
-    
+
     {# Only add GitHub icon for actual pages #}
     {% if nav_item.__class__.__name__ == "Page" and nav_item.file.src_path.endswith("tutorials.md") %}
       <a href="{% if 'methylr/tutorials.md' in nav_item.file.src_path %}https://github.com/JD2112/methylr
@@ -37,7 +37,7 @@
         <img src="https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png" width="16" height="16" alt="GitHub">
       </a>
     {% endif %}
-    
+
   </li>
 {% endfor %}
 

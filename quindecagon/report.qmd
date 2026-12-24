@@ -5,14 +5,14 @@ title: " "
 date: " "
 # author: "Jyotirmoy Das
 
-format: 
+format:
   html:
     toc: true
     toc-title: "Audit Contents"
     toc-depth: 3
     toc-collapsed: true
     toc-location: left
-    toc-allow-title: true    
+    toc-allow-title: true
     number-sections: true
     theme: cosmo
     code-fold: true
@@ -74,12 +74,12 @@ metadata:
   .status-passed { background-color: #d4edda; border: 1px solid #c3e6cb; color: #155724; }
   .status-warning { background-color: #fff3cd; border: 1px solid #ffeeba; color: #856404; }
   .status-failed { background-color: #f8d7da; border: 1px solid #f5c6cb; color: #721c24; }
-  footer { 
-    margin-top: 3em; 
-    padding: 1em 0; 
-    border-top: 1px solid #dee2e6; 
-    font-size: 0.85em; 
-    color: #6c757d; 
+  footer {
+    margin-top: 3em;
+    padding: 1em 0;
+    border-top: 1px solid #dee2e6;
+    font-size: 0.85em;
+    color: #6c757d;
     text-align: center;
   }
 </style>
@@ -125,7 +125,7 @@ def fmt_status(status_val):
     fmt = os.environ.get('QUARTO_FORMAT', 'html')
     status_str = str(status_val)
     status_upper = status_str.upper()
-    
+
     if fmt in ['latex', 'pdf']:
         if "PASS" in status_upper:
             return f"\\textcolor[rgb]{{0,0.5,0}}{{\\textbf{{{status_str}}}}}"
@@ -162,7 +162,7 @@ def format_word_breaks(s, is_code=True):
         res = res.replace('}', '\\}')
         res = res.replace('&', '\\&')
         res = res.replace('_', '\\_')
-        
+
         # If we explicitly allow breaks (printed outside markdown backticks)
         if not is_code:
             res = res.replace('/', '/\\allowbreak ')
@@ -171,7 +171,7 @@ def format_word_breaks(s, is_code=True):
             res = res.replace('@', '@\\allowbreak ')
             res = res.replace(':', ':\\allowbreak ')
             res = res.replace('\\_', '\\_\\allowbreak ')
-            
+
         return res
     else:
         res = res.replace('_', '_ ')
@@ -186,7 +186,7 @@ def format_word_breaks(s, is_code=True):
 def get_tool_version(tool_name):
     import subprocess
     import re
-    
+
     # Static fallbacks (from Dockerfile defaults) in case execution fails or command not found
     fallbacks = {
         'gitleaks': 'v8.18.2',
@@ -205,7 +205,7 @@ def get_tool_version(tool_name):
         'riskmetric': 'v0.2.4',
         'nf-core': 'v2.14'
     }
-    
+
     try:
         if tool_name == 'gitleaks':
             res = subprocess.run(['gitleaks', 'version'], capture_output=True, text=True, timeout=5)
@@ -284,7 +284,7 @@ def get_tool_version(tool_name):
             if m: return f"v{m.group(1)}"
     except Exception:
         pass
-    
+
     return fallbacks.get(tool_name, 'Unknown')
 
 
@@ -292,7 +292,7 @@ def get_detailed_vulns(img_name):
     """Returns detailed counts per tool with robust filename and JSON parsing."""
     safe_name_new = img_name.replace('/', '_').replace(':', '_').replace('@', '_')
     safe_name_old = img_name.replace('/', '_').replace(':', '_') # Keep old for backwards compatibility
-    
+
     results = {
         'trivy': {'counts': {'C': 0, 'H': 0, 'M': 0, 'L': 0}, 'status': -1},
         'snyk': {'counts': {'C': 0, 'H': 0, 'M': 0, 'L': 0}, 'status': -1},
@@ -301,7 +301,7 @@ def get_detailed_vulns(img_name):
         'syft': {'status': -1},
         'cosign': {'status': -1}
     }
-    
+
     def find_file(prefix, suffix):
         for sn in [safe_name_new, safe_name_old]:
             p = os.path.join(raw_dir, f"{prefix}_{sn}{suffix}")
@@ -362,7 +362,7 @@ def get_detailed_vulns(img_name):
     # 4. Syft (SBOM)
     path = find_file("sbom", ".spdx.json")
     if path: results['syft']['status'] = 0
-    
+
     # 5. Cosign
     path = find_file("cosign", ".txt")
     if path:
@@ -370,7 +370,7 @@ def get_detailed_vulns(img_name):
         with open(path, 'r', encoding='utf-8', errors='ignore') as f:
             if is_cosign_verified(f.read()):
                 results['cosign']['status'] = 0
-            
+
     return results
 
 def get_status_info(file):
@@ -387,7 +387,7 @@ def get_status_info(file):
                 elif status == 'warning': status_label = "Warning"
                 elif status == 'skipped': status_label = "Skipped"
                 else: status_label = f"{status}"
-                
+
                 if file == 'nfcore_lint.json' and status == 'warning':
                     comment = "Custom pipeline config"
                 elif file == 'reproducibility.json':
@@ -441,10 +441,10 @@ def get_status_info(file):
                     if status == 'passed': comment = "All Python files are deterministically formatted"
                     elif status == 'warning': comment = f"Found {unformatted} unformatted Python files"
                     elif status == 'skipped': comment = data.get('reason', 'Skipped')
-                
+
                 if 'reason' in data and file != 'gitleaks.json' and file != 'black.json':
                     comment = data['reason']
-                    
+
         except (json.JSONDecodeError, Exception):
             status_label = "Skipped"
             comment = "Error reading output"
@@ -481,7 +481,7 @@ if images:
     trivy_fails = snyk_fails = grype_fails = scout_fails = syft_fails = cosign_fails = 0
     trivy_scanned = snyk_scanned = grype_scanned = scout_scanned = syft_scanned = cosign_scanned = 0
     trivy_crits = snyk_crits = grype_crits = scout_crits = 0
-    
+
     for img in images:
         res = get_detailed_vulns(img)
         if res['trivy']['status'] != -1:
@@ -553,12 +553,12 @@ if os.path.exists(r_path):
             lint_count = len(linters) if isinstance(linters, list) else r_data.get('lint_count', 0)
             lintr_status = "Passed" if lint_count == 0 else "Warning"
             lintr_comment = f"Found {lint_count} code quality / style warnings." if lint_count > 0 else "No R style or dangerous patterns found."
-            
+
             vulns = r_data.get('vulnerabilities', [])
             vuln_count = len(vulns) if isinstance(vulns, list) else r_data.get('vuln_count', 0)
             oyster_status = "Passed" if vuln_count == 0 else "Failed"
             oyster_comment = f"Found {vuln_count} vulnerable R dependencies." if vuln_count > 0 else "No vulnerable R dependencies detected."
-            
+
             risks = r_data.get('risks', [])
             risk_count = len(risks) if isinstance(risks, list) else 0
             riskmetric_status = "Passed" if risk_count == 0 else "Warning"
@@ -847,18 +847,18 @@ if images:
     table_lines.append("")
     table_lines.append("| Image | Status | Trivy | Snyk | Grype | Scout | Syft | Cosign | Comment |")
     table_lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |")
-    
+
     for img_name in sorted(images):
         display_name_short = format_word_breaks(img_name.split('@')[0].split('/')[-1] if '@' in img_name else img_name.split('/')[-1], is_code=False)
         res = get_detailed_vulns(img_name)
-        
+
         # Calculate Consensus Status (6 checks total)
         # 0 fails = Passed, >= 3 fails = Failed, 1 or 2 = Warning
         fails = 0
         for tool in ['trivy', 'snyk', 'grype', 'docker_scout', 'syft', 'cosign']:
             if res[tool]['status'] == 1: fails += 1
-        
-        if fails == 0: 
+
+        if fails == 0:
             status = "Passed"
         elif fails >= 3:
             status = "Failed"
@@ -876,12 +876,12 @@ if images:
         s_col = fmt_vuln(res['snyk'])
         g_col = fmt_vuln(res['grype'])
         scout_col = fmt_vuln(res['docker_scout'])
-        
+
         # Syft and Cosign are binary pass/fail
         def fmt_binary(val):
             if val == -1: return "-"
             return "Yes" if val == 0 else "No"
-            
+
         y_col = fmt_binary(res['syft']['status'])
         c_col = fmt_binary(res['cosign']['status'])
 
@@ -945,7 +945,7 @@ if os.path.exists(nfcore_path):
             nf_data = json.load(f)
             status = nf_data.get('status', 'unknown')
             reason = nf_data.get('reason', '')
-            
+
             if reason:
                 # If reason is present, display it in a tcolorbox note style or markdown callout
                 print("::: {.callout-note}\n")
@@ -956,16 +956,16 @@ if os.path.exists(nfcore_path):
                 passed = nf_data.get('passed', [])
                 warned = nf_data.get('warned', [])
                 failed = nf_data.get('failed', [])
-                
+
                 passed_cnt = len(passed)
                 warned_cnt = len(warned)
                 failed_cnt = len(failed)
-                
+
                 print(f"**Nextflow linting (nf-core) completed with status: `{status.upper()}`.**\n")
                 print(f"- **Passed Rules:** {passed_cnt}\n")
                 print(f"- **Warned Rules:** {warned_cnt}\n")
                 print(f"- **Failed Rules:** {failed_cnt}\n")
-                
+
                 findings = []
                 for item in failed:
                     rule = "N/A"
@@ -982,7 +982,7 @@ if os.path.exists(nfcore_path):
                     else:
                         rule = str(item)
                     findings.append(("FAIL", rule, msg))
-                    
+
                 for item in warned:
                     rule = "N/A"
                     msg = ""
@@ -998,7 +998,7 @@ if os.path.exists(nfcore_path):
                     else:
                         rule = str(item)
                     findings.append(("WARN", rule, msg))
-                
+
                 if findings:
                     print("| Status | Rule | Message |")
                     print("| :--- | :--- | :--- |")
@@ -1013,7 +1013,7 @@ if os.path.exists(nfcore_path):
                     if len(findings) > 10: print(f"*Note: Showing top 10 of {len(findings)} issues. [View full list in raw/nfcore_lint.json]*\n")
                 else:
                     print("**[PASS] No warned or failed nf-core lint rules found.**\n")
-                    
+
     except Exception as e:
         print(f"**[WARN] Error parsing nf-core lint results: {e}**\n")
 else:
@@ -1035,7 +1035,7 @@ if os.path.exists(semgrep_path):
             results = sg_data.get('results', [])
             scanned = sg_data.get('paths', {}).get('scanned', [])
             scanned_count = len(scanned)
-            
+
             if not results:
                 print(f"**[PASS] Semgrep Nextflow SAST Scan completed successfully. Scanned {scanned_count} targets with 0 findings.**\n")
             else:
@@ -1097,7 +1097,7 @@ if os.path.exists(bandit_path):
                     sev = r.get('issue_severity', '')
                     conf = r.get('issue_confidence', '')
                     text = escape_md_cell(r.get('issue_text', ''))
-                    
+
                     sev_fmt = f"**{escape_md_cell(sev)}**" if sev == "HIGH" else escape_md_cell(sev)
                     fmt = os.environ.get('QUARTO_FORMAT', 'html')
                     if fmt in ['latex', 'pdf']:
@@ -1137,7 +1137,7 @@ if os.path.exists(flake8_path):
                             critical_items.append((base_fname, item))
                         else:
                             style_count += 1
-                
+
                 print(f"**[INFO] Flake8 identified {style_count} stylistic / PEP 8 issues (formatting only, no security impact).**\n")
                 if critical_items:
                     print(f"⚠️ **Found {len(critical_items)} Python Code Quality & Stability Warnings:**\n")
@@ -1215,7 +1215,7 @@ if os.path.exists(gitleaks_path):
                 print("**[PASS] No hardcoded secrets, API keys, or private tokens found.**\n")
             else:
                 findings = filter_gitleaks_findings(raw_findings)
-                
+
                 if not findings:
                     print("**[PASS] No active hardcoded secrets, API keys, or private tokens found (excluding binary assets and scan reports).**\n")
                 else:
@@ -1227,14 +1227,14 @@ if os.path.exists(gitleaks_path):
                         line = r.get('StartLine', '')
                         rule = r.get('RuleID', '')
                         desc = escape_md_cell(r.get('Description', ''))
-                        
+
                         # Fetch the match or secret and safely redact it
                         secret_val = r.get('Secret', '') or r.get('Match', '') or 'REDACTED'
                         # Standardize to a safe string and escape pipes/special chars
                         secret = str(secret_val).replace('\n', ' ')
                         if len(secret) > 40:
                             secret = secret[:37] + "..."
-                        
+
                         fmt = os.environ.get('QUARTO_FORMAT', 'html')
                         if fmt in ['latex', 'pdf']:
                             print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | `\\texttt{{{format_word_breaks(rule)}}}`{{=latex}} | {escape_latex_text(r.get('Description', '').replace(chr(10), ' '))} | `\\texttt{{{format_word_breaks(secret)}}}`{{=latex}} |")
@@ -1285,7 +1285,7 @@ if os.path.exists(r_path):
             r_data = json.load(f)
             linters = r_data.get('linters', [])
             vulns = r_data.get('vulnerabilities', [])
-            
+
             if not linters and not vulns:
                 print("**[PASS] No dangerous R code evaluations or vulnerable dependencies found.**\n")
             else:
@@ -1307,7 +1307,7 @@ if os.path.exists(r_path):
                             print(f"| `{fname}` | {line} | {l_type} | `{linter_name}` | {msg} |")
                     print("\n: R lintr Findings {tbl-colwidths=\"[25, 10, 10, 20, 35]\"}\n")
                     if len(l_items) > 10: print(f"*Note: Showing top 10 of {len(l_items)} issues. [View full list in raw/r_audit_raw.json]*\n")
-                
+
                 if vulns:
                     print("### Vulnerable R Dependencies (oysteR)\n")
                     print("| Package | Version | Vulnerability | Severity | Description |")
@@ -1324,7 +1324,7 @@ if os.path.exists(r_path):
                         print(f"| **{pkg}** | `{ver}` | {title} | **{cvss}** | {desc} |")
                     print("\n: R oysteR Findings {tbl-colwidths=\"[20, 15, 20, 15, 30]\"}\n")
                     if len(v_items) > 10: print(f"*Note: Showing top 10 of {len(v_items)} issues. [View full list in raw/r_audit_raw.json]*\n")
-                
+
                 risks = r_data.get('risks', [])
                 if risks:
                     print("### R Package Quality Risk Assessment (riskmetric)\n")
@@ -1468,7 +1468,7 @@ print("\n: Hardened Security Tools Directory and Clinical Reference {tbl-colwidt
 
 ## Key Clinical Summary for Laboratory Directors
 
-**quindecagon** is exceptionally strong because it **combines domain-specific bioinformatics checks (Nextflow configuration validations, R Bioconductor package vulnerability checks, and strict tag-reproducibility gates) with enterprise-grade supply-chain security (Syft SBOM, Cosign signatures, and Snyk/Trivy consensus).** 
+**quindecagon** is exceptionally strong because it **combines domain-specific bioinformatics checks (Nextflow configuration validations, R Bioconductor package vulnerability checks, and strict tag-reproducibility gates) with enterprise-grade supply-chain security (Syft SBOM, Cosign signatures, and Snyk/Trivy consensus).**
 
 Generic enterprise systems are completely blind to Nextflow/R ecosystems and cannot guarantee the strict reproducibility (`nextflow.lock`) required for clinical diagnostics!
 

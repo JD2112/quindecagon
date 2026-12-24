@@ -44,9 +44,9 @@ fi
 
 while IFS= read -r IMG; do
   echo "  🔍 Verifying: $IMG"
-  
+
   SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
-  
+
   if [ "$VERIFY_MODE" = "key" ]; then
     cosign verify --key "${COSIGN_PUBLIC_KEY}" "$IMG" > "${RAW_DIR}/cosign_${SAFE_NAME}.txt" 2>&1
   else
@@ -55,7 +55,7 @@ while IFS= read -r IMG; do
       --certificate-oidc-issuer "${COSIGN_CERT_OIDC_ISSUER}" \
       "$IMG" > "${RAW_DIR}/cosign_${SAFE_NAME}.txt" 2>&1
   fi
-  
+
   if [ $? -eq 0 ]; then
     echo "    ✅ Signed"
     SIGNED=$((SIGNED + 1))

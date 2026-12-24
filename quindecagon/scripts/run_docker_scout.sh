@@ -52,28 +52,28 @@ echo "📦 Docker Scout will scan $(echo "$IMAGES" | wc -l | tr -d ' ') containe
 
 FAILED=0
 
-# Remove the 'if ! docker scout version' check entirely 
+# Remove the 'if ! docker scout version' check entirely
 # or change it to just a warning if you prefer.
 
 # Loop through images
 while IFS= read -r IMG; do
   echo "  🔍 Scanning: $IMG"
-  
+
   # Clean up name for file system
   SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
-  
+
   # IMPORTANT: Use registry:// prefix for SHA-based images
   TARGET_IMG="registry://$IMG"
-  
+
   # Run CVE scan
   # Capture output to a log file to help debug if it fails again
   $SCOUT_CMD cves "$TARGET_IMG" --platform linux/amd64 --only-severity critical,high \
     --exit-code \
     --format sarif > "${RAW_DIR}/docker_scout_${SAFE_NAME}_cves.json" 2> "${RAW_DIR}/docker_scout_${SAFE_NAME}_err.log"
-  
+
   # Capture the exit code of the scan
   EXIT_CODE=$?
-  
+
   if [ $EXIT_CODE -ne 0 ]; then
     # Exit code 1 usually means vulnerabilities were found
     # We check if the JSON is non-empty to distinguish between "vulns found" and "scan error"

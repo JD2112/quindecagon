@@ -18,11 +18,11 @@ fi
 for IMG_TAG in "${IMAGES[@]}"; do
     echo "--------------------------------------"
     echo "🔍 Fetching digest for: $IMG_TAG"
-    
+
     # Get the unique SHA256 digest from Docker Hub
     # We use jq to parse the manifest and handle both single and multi-arch images
     DIGEST=$(docker manifest inspect "$IMG_TAG" | jq -r '.config.digest // .manifests[0].digest')
-    
+
     if [ -z "$DIGEST" ] || [ "$DIGEST" == "null" ]; then
         echo "❌ Error: Could not find digest for $IMG_TAG. Skipping..."
         continue

@@ -30,12 +30,12 @@ FAILED=0
 
 while IFS= read -r IMG; do
   echo "  🔍 Scanning: $IMG"
-  
+
   SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
-  
+
   snyk container test "$IMG" --platform=linux/amd64 \
     --json-file-output="${RAW_DIR}/snyk_${SAFE_NAME}.json" 2>/dev/null
-  
+
   if [ $? -ne 0 ]; then
     # Snyk exits non-zero on vulnerabilities OR scan/auth errors
     OUT_JSON="${RAW_DIR}/snyk_${SAFE_NAME}.json"

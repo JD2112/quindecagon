@@ -39,19 +39,19 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "Usage: $0 <PIPELINE_DIR>"
     exit 1
   fi
-  
+
   echo "🔍 Discovering container images in: $1"
   echo "========================================"
-  
+
   IMAGES=$(discover_containers "$1")
-  
+
   if [ -z "$IMAGES" ]; then
     echo "⚠️  No container images found."
     exit 0
   fi
-  
+
   COUNT=$(echo "$IMAGES" | wc -l | tr -d ' ')
-  
+
   echo "$IMAGES"
   echo "========================================"
   echo "📦 Found ${COUNT} unique container images"

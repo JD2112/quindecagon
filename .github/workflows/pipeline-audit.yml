@@ -63,11 +63,11 @@ jobs:
         id: audit
         run: |
           mkdir -p badges_data
-          
+
           export NXF_HOME=/tmp/nxf
           export NXF_TEMP=/tmp
           export HOME=/tmp
-          
+
           python3 - << 'EOF'
           import subprocess
           import json
@@ -170,7 +170,7 @@ jobs:
               pass_count = len(lint_obj.passed)
               fail_count = len(lint_obj.failed)
               warn_count = len(lint_obj.warned)
-              
+
               if fail_count == 0:
                   badges["nfcore_lint"] = make_badge(label="nf-core lint", message=f"{pass_count} passed", color="brightgreen")
               else:

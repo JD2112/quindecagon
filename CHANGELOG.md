@@ -34,7 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
-## [0.6.0] - 2026-10-02
+## [0.5.0] - 2026-10-02
 
 ### Added
 - **Native CI Workflow Generation & Setup CLI**:
@@ -65,7 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - Re-engineered the clinical security gate flowchart (`hidden/workflow.mmd` and matching framework artifacts) from an excessively wide horizontal flow (`graph LR`) to an elegant, vertical top-to-bottom layout (`graph TD`) perfectly matching the standard A4 aspect ratio.
   - Embedded inline Mermaid initializer blocks (`%%{init: ... }%%`) to configure professional typography (Inter typeface), elegant basis curves, and custom compact spacing (vertical `rankSpacing: 40` and horizontal `nodeSpacing: 30`) directly within the diagram file itself.
   - Standardized node widths by wrapping long descriptive labels and multi-scanner titles using HTML line breaks (`<br>`), making individual elements highly readable and preventing severe scaling, truncation, or excessive margin padding when printing or rendering to PNG.
-- **Zero-Configuration Cosign Public Key Mounting**: 
+- **Zero-Configuration Cosign Public Key Mounting**:
   - Added an automatic key detection and mount engine to `quindecagon/scripts/docker_run.sh` to seamlessly bridge the host Cosign public keys with the container sandbox.
   - The script now scans the host environment dynamically in the following order of precedence:
     1. Host environment variable `COSIGN_PUBLIC_KEY`

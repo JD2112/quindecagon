@@ -100,4 +100,3 @@ There is no long-running network server or multi-tenant daemon (`quindecagon` is
 
 ## Global invariants
 - G1 Every checker degrades gracefully to a structured JSON `skipped` status when its underlying CLI tool or target language files are absent, while writing audit artifacts strictly outside `PIPELINE_DIR` under `${REPORT_DIR}/raw` and `${REPORT_DIR}/final`. Enforced: `quindecagon/scripts/run_all_checks.sh`, `quindecagon/config/config.env`.
-

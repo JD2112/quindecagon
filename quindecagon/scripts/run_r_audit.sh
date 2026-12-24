@@ -47,12 +47,12 @@ if (has_lintr) {
     my_linters <- lintr::linters_with_defaults(
       non_portable_path_linter = lintr::nonportable_path_linter()
     )
-    
+
     # Recursively locate all R and Rmd files
     r_files <- list.files(target_dir, pattern = "\\.[Rr](md)?$", recursive = TRUE, full.names = TRUE)
     # Exclude virtual environments, build, or hidden folders
     r_files <- r_files[!grepl("/(\\.|reports|raw|containers|__pycache__|\\.venv)/", r_files)]
-    
+
     lint_list <- list()
     for (f in r_files) {
       tryCatch({
@@ -64,7 +64,7 @@ if (has_lintr) {
         message(paste("Warning: lintr failed on file", f, ":", e$message))
       })
     }
-    
+
     if (length(lint_list) > 0) {
       lint_df <- do.call(rbind, lint_list)
     }
@@ -80,7 +80,7 @@ if (has_oyster) {
   try({
     renv_file <- file.path(target_dir, "renv.lock")
     desc_file <- file.path(target_dir, "DESCRIPTION")
-    
+
     if (file.exists(renv_file)) {
       message("DEBUG: Found renv.lock, running audit...")
       aud <- oysteR::audit_renv_lock(renv_file)
@@ -96,7 +96,7 @@ if (has_oyster) {
       }
     } else {
       message("No renv.lock or DESCRIPTION file found for oysteR audit.")
-    } 
+    }
   }, silent = FALSE)
 } else {
   message("Warning: oysteR R package is missing. Skipping dependency vulnerability scan.")

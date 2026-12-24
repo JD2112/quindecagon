@@ -1031,7 +1031,7 @@ def generate_dashboard(raw_dir, output_html):
         .clinical-card .text-slate-300 {{
             color: #cbd5e1 !important;
         }}
-        
+
         /* Interactive tree node CSS */
         .json-key {{ color: #a855f7; font-weight: bold; }}
         .json-value-string {{ color: #10b981; }}
@@ -1181,10 +1181,10 @@ def generate_dashboard(raw_dir, output_html):
 
     <!-- Main Workspace (Grid split) -->
     <div class="flex-1 flex flex-col lg:flex-row gap-4 min-h-0">
-        
+
         <!-- Left Panel: Executive & Compliance (1/3 Width) -->
         <div class="lg:w-1/3 flex flex-col gap-4 min-h-0 overflow-y-auto pr-1 no-scrollbar">
-            
+
             <!-- Dynamic Metrics Cards Grid -->
             <div class="grid grid-cols-2 gap-3 flex-shrink-0">
                 <div onclick="clickMetric('container')" class="interactive-card card p-4 border-l-4 border-l-blue-500">
@@ -1192,7 +1192,7 @@ def generate_dashboard(raw_dir, output_html):
                     <div class="text-xl font-black text-slate-800 mt-1">{data['metrics']['sbom_images']} / {data['metrics']['total_images']}</div>
                     <div class="text-[9px] text-slate-400 mt-0.5">FDA Compliance Check</div>
                 </div>
-                
+
                 <div onclick="clickMetric('container')" class="interactive-card card p-4 border-l-4 { 'border-l-emerald-500' if supply_chain == 'STRONG' else 'border-l-amber-500' }">
                     <div class="text-[10px] text-slate-500 uppercase tracking-wide font-extrabold">Cosign Signatures</div>
                     <div class="text-xl font-black text-slate-800 mt-1">{data['metrics']['signed_images']} / {data['metrics']['total_images']}</div>
@@ -1220,7 +1220,7 @@ def generate_dashboard(raw_dir, output_html):
                         <h3 class="font-black text-xs uppercase tracking-widest text-slate-400">Clinical Assurance Gate</h3>
                         <span class="pill px-2 py-0.5 border rounded-md text-[9px] font-bold uppercase tracking-wider bg-slate-800/40 border-slate-700/50 text-slate-300">{version_label}</span>
                     </div>
-                    
+
                     <div class="flex items-center gap-3">
                         <span class="text-3xl leading-none">{overall_clinical_emoji}</span>
                         <div>
@@ -1228,16 +1228,16 @@ def generate_dashboard(raw_dir, output_html):
                             <div class="text-lg font-black text-white leading-tight">{overall_clinical_badge}</div>
                         </div>
                     </div>
-                    
+
                     <p class="text-[11px] text-slate-300 leading-normal font-medium bg-slate-900/40 p-2.5 rounded-lg border border-slate-700/30">
                         <strong>Impact:</strong> {overall_clinical_impact}
                     </p>
-                    
+
                     <!-- 4 Sub-domains Grid -->
                     <div class="grid grid-cols-2 gap-2">
                         {domain_pills_html}
                     </div>
-                    
+
                     <!-- Actionable Deficiencies list -->
                     {caveats_html}
 
@@ -1326,7 +1326,7 @@ def generate_dashboard(raw_dir, output_html):
 
         <!-- Right Panel: Bioinformatics Detailed Cockpit (2/3 Width) -->
         <div class="lg:w-2/3 card flex flex-col min-h-0">
-            
+
             <!-- Tab Navigation Strip -->
             <div class="flex border-b border-slate-200 bg-slate-50/50 p-3 gap-2 flex-shrink-0">
                 <button id="btn-container" onclick="switchRightTab('container')" class="tab-btn px-4 py-2 text-xs font-bold rounded-lg bg-white border border-slate-200 shadow-sm text-slate-700 active">
@@ -1348,7 +1348,7 @@ def generate_dashboard(raw_dir, output_html):
 
             <!-- Scrollable Tables Viewport -->
             <div class="flex-1 overflow-y-auto no-scrollbar relative min-h-0">
-                
+
                 <!-- Table 1: Container Matrix -->
                 <div id="right-view-container" class="absolute inset-0 overflow-y-auto">
                     <table class="w-full text-left border-collapse">
@@ -1543,7 +1543,7 @@ def generate_dashboard(raw_dir, output_html):
                             📋 Copy Plain Raw Content
                         </button>
                     </div>
-                    
+
                     <!-- Content Viewport -->
                     <div class="flex-1 overflow-auto bg-slate-950 p-4 rounded-xl border border-slate-800 font-mono text-xs select-text no-scrollbar">
                         <div id="raw-telemetry-viewport" class="text-emerald-400 leading-relaxed"></div>
@@ -1646,7 +1646,7 @@ def generate_dashboard(raw_dir, output_html):
                 preview.style.color = '#64748b';
                 preview.style.fontSize = '10px';
                 preview.textContent = isArr
-                    ? `${{isArr ? '[' : '{{'}} ${{childCount}} item${{childCount !== 1 ? 's' : ''}} ${{isArr ? ']' : '}}'}}` 
+                    ? `${{isArr ? '[' : '{{'}} ${{childCount}} item${{childCount !== 1 ? 's' : ''}} ${{isArr ? ']' : '}}'}}`
                     : `{{ ${{childCount}} key${{childCount !== 1 ? 's' : ''}} }}`;
                 row.appendChild(preview);
 
@@ -1758,7 +1758,7 @@ def generate_dashboard(raw_dir, output_html):
             const btnComp = document.getElementById('btn-comp-selector');
             const btnTools = document.getElementById('btn-tool-selector');
             const btnLit = document.getElementById('btn-literature-selector');
- 
+
             // Hide all and reset active styles
             comp.classList.add('hidden');
             tools.classList.add('hidden');
@@ -1766,7 +1766,7 @@ def generate_dashboard(raw_dir, output_html):
             btnComp.classList.remove('active', 'font-extrabold', 'bg-slate-100');
             btnTools.classList.remove('active', 'font-extrabold', 'bg-slate-100');
             btnLit.classList.remove('active', 'font-extrabold', 'bg-slate-100');
- 
+
             if (tabId === 'comp') {{
                 comp.classList.remove('hidden');
                 btnComp.classList.add('active', 'font-extrabold', 'bg-slate-100');
@@ -1786,7 +1786,7 @@ def generate_dashboard(raw_dir, output_html):
             const sast = document.getElementById('right-view-sast');
             const toolsDir = document.getElementById('right-view-tools-directory');
             const rawExp = document.getElementById('right-view-raw-explorer');
-            
+
             const btnContainer = document.getElementById('btn-container');
             const btnSecrets = document.getElementById('btn-secrets');
             const btnSast = document.getElementById('btn-sast');

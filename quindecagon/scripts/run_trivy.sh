@@ -31,10 +31,10 @@ ALL_RESULTS="[]"
 
 while IFS= read -r IMG; do
   echo "  🔍 Scanning: $IMG"
-  
+
   # Create a safe filename from the image name
   SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
-  
+
   # Try to scan (Trivy will check local daemon and then registry)
   trivy image \
     --format json \
@@ -43,7 +43,7 @@ while IFS= read -r IMG; do
     --timeout 15m --scanners vuln \
     --platform linux/amd64 \
     "$IMG"
-  
+
   if [ $? -ne 0 ]; then
     echo "    ⚠️ Scanning $IMG failed. Image might be private or local-only."
     echo "    🛠️ Attempting to scan from Docker daemon..."
@@ -54,17 +54,17 @@ while IFS= read -r IMG; do
       --timeout 15m --scanners vuln \
       --platform linux/amd64 \
       "$IMG"
-    
+
     if [ $? -ne 0 ]; then
        echo "    ❌ Could not scan $IMG (ensure it exists locally or is pullable)"
        FAILED=1
        continue
     fi
   fi
-  
+
   # Check for vulnerabilities above threshold
   CRITICAL_COUNT=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' "${RAW_DIR}/trivy_${SAFE_NAME}.json" 2>/dev/null || echo 0)
-  
+
   if [ "$CRITICAL_COUNT" -gt 0 ]; then
     echo "    ❌ Found ${CRITICAL_COUNT} vulnerabilities above CVSS ${CVSS_THRESHOLD}"
     FAILED=1

@@ -30,12 +30,12 @@ FAILED=0
 
 while IFS= read -r IMG; do
   echo "  🔍 Generating SBOM for: $IMG"
-  
+
   SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
-  
+
   # Prioritize local docker daemon first (reproducible, offline-friendly, fast)
   syft "docker:${IMG}" --platform linux/amd64 -o spdx-json > "${RAW_DIR}/sbom_${SAFE_NAME}.spdx.json"
-  
+
   if [ $? -ne 0 ]; then
     echo "    ⚠️ Could not generate SBOM from local daemon. Attempting registry query..."
     syft "$IMG" --platform linux/amd64 -o spdx-json > "${RAW_DIR}/sbom_${SAFE_NAME}.spdx.json"
@@ -45,12 +45,12 @@ while IFS= read -r IMG; do
         continue
     fi
   fi
-  
+
   echo "  🔍 Scanning SBOM with grype..."
   grype "sbom:${RAW_DIR}/sbom_${SAFE_NAME}.spdx.json" \
     --fail-on "${GRYPE_SEVERITY_THRESHOLD:-critical}" \
     --output json > "${RAW_DIR}/grype_${SAFE_NAME}.json"
-  
+
   if [ $? -ne 0 ]; then
     echo "    ❌ Vulnerabilities found in $IMG"
     FAILED=1

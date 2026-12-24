@@ -160,7 +160,7 @@ fi
 # --- Execution Wrapper (to capture logs) ---
 run_pipeline_audit() {
   FAILED=0
-  
+
   # Define the final report name with timestamp
   REPORT_FILE="report_$(date +%Y%m%d_%H%M).html"
   function run_check() {
