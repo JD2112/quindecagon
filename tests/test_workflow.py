@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from quindecagon import workflow
+from quindecagon import __version__, workflow
 
 
 class TestWorkflow(unittest.TestCase):
@@ -27,7 +27,7 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn('"--gitleaks-ignore-path=/dev/null"', content)
         self.assertIn('"--isolated"', content)
         self.assertIn("persist-credentials: false", content)
-        self.assertIn("jd21/quindecagon:0.5.0", content)
+        self.assertIn(f"jd21/quindecagon:{__version__}", content)
         self.assertNotIn("options: --user root", content)
         self.assertIn("contents: read", content)
         self.assertIn("deploy-badges:", content)
