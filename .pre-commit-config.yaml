@@ -40,8 +40,8 @@ repos:
   - repo: local
     hooks:
       - id: pytest-check
-        name: Pytest Unit Test Suite
-        entry: pytest -v
+        name: Unit Test Suite
+        entry: bash -c 'if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -v; elif [ -x .venv/bin/python ]; then .venv/bin/python -m unittest discover -s tests -v; else python3 -m unittest discover -s tests -v; fi'
         language: system
         pass_filenames: false
         stages: [pre-push]
