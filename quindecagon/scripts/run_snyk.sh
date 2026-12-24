@@ -11,8 +11,12 @@ if ! command -v snyk &> /dev/null; then
   exit 0
 fi
 
-# Auto-discover all container images from the pipeline
-IMAGES=$(discover_containers "${PIPELINE_DIR}")
+# Read pre-discovered container images from Phase 1 if present, else discover
+if [ -s "${RAW_DIR}/images.txt" ]; then
+  IMAGES=$(grep -E '^[a-zA-Z0-9][a-zA-Z0-9._/-]*(:[a-zA-Z0-9._-]+)?(@sha256:[a-f0-9]{64})?$' "${RAW_DIR}/images.txt" | grep -v '\.\.' | sort -u)
+else
+  IMAGES=$(discover_containers "${PIPELINE_DIR}")
+fi
 
 if [ -z "$IMAGES" ]; then
   echo "⚠️ No container images found in pipeline config."
@@ -27,20 +31,25 @@ FAILED=0
 while IFS= read -r IMG; do
   echo "  🔍 Scanning: $IMG"
   
-  SAFE_NAME=$(echo "$IMG" | sed 's|[/:@]|_|g')
+  SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
   
   snyk container test "$IMG" --platform=linux/amd64 \
     --json-file-output="${RAW_DIR}/snyk_${SAFE_NAME}.json" 2>/dev/null
   
   if [ $? -ne 0 ]; then
-    # Snyk exits non-zero when vulnerabilities are found
-    HIGH_COUNT=$(jq '[.vulnerabilities[]? | select(.severity == "critical")] | length' "${RAW_DIR}/snyk_${SAFE_NAME}.json" 2>/dev/null || echo 0)
-    
-    if [ "$HIGH_COUNT" -gt 0 ]; then
-      echo "    ❌ Found ${HIGH_COUNT} vulnerabilities above threshold"
+    # Snyk exits non-zero on vulnerabilities OR scan/auth errors
+    OUT_JSON="${RAW_DIR}/snyk_${SAFE_NAME}.json"
+    if [ ! -s "$OUT_JSON" ] || jq -e '.error != null' "$OUT_JSON" >/dev/null 2>&1; then
+      echo "    ❌ Snyk scan failed for $IMG (missing output or error)"
       FAILED=1
     else
-      echo "    ⚠️ Issues found but below threshold"
+      HIGH_COUNT=$(jq '[.vulnerabilities[]? | select(.severity == "critical")] | length' "$OUT_JSON" 2>/dev/null || echo 0)
+      if [ "$HIGH_COUNT" -gt 0 ]; then
+        echo "    ❌ Found ${HIGH_COUNT} vulnerabilities above threshold"
+        FAILED=1
+      else
+        echo "    ⚠️ Issues found but below threshold"
+      fi
     fi
   else
     echo "    ✅ Clean"

@@ -7,9 +7,17 @@
 
 discover_containers() {
   local search_dir="$1"
-  
-  # Find all .config and .nf files, excluding 'backup' and 'docs' directories
-  # Works with both: container = 'image:tag' and container = "image:tag"
+  local _script_dir
+  local _discover_py
+  _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _discover_py="${_script_dir}/../discover.py"
+
+  if command -v python3 >/dev/null 2>&1 && [ -f "${_discover_py}" ]; then
+    python3 "${_discover_py}" "${search_dir}"
+    return $?
+  fi
+
+  # Fallback: static grep/sed discovery for .config and .nf files
   find "${search_dir}" -type d \( -name "backup" -o -name "docs" \) -prune -o -type f \( -name "*.config" -o -name "*.nf" \) -print0 2>/dev/null \
     | xargs -0 grep -h "container" 2>/dev/null \
     | grep "container *=" \
@@ -20,6 +28,8 @@ discover_containers() {
     | sed "s|^docker://||" \
     | grep -v "^$" \
     | grep "/" \
+    | grep -E '^[a-zA-Z0-9][a-zA-Z0-9._/-]*(:[a-zA-Z0-9._-]+)?(@sha256:[a-f0-9]{64})?$' \
+    | grep -v '\.\.' \
     | sort -u
 }
 

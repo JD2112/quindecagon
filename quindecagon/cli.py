@@ -2,6 +2,7 @@ import os
 import sys
 import subprocess
 import argparse
+from quindecagon import __version__
 from quindecagon.workflow import add_workflow_subparser, create_workflow
 
 
@@ -29,6 +30,17 @@ def run_script(script_name, args):
         sys.exit(1)
 
 
+def _extract_skip_flags(unknown_args, parser):
+    """Allow documented --skip-* flags and reject any other unknown argument."""
+    skip_flags = []
+    for arg in unknown_args:
+        if arg.startswith("--skip-"):
+            skip_flags.append(arg)
+        else:
+            parser.error(f"unrecognized arguments: {arg}")
+    return skip_flags
+
+
 def main(argv=None):
     """Main entry point for quindecagon-audit."""
     parser = argparse.ArgumentParser(
@@ -42,9 +54,10 @@ def main(argv=None):
         "-e", "--env", help="Path to a custom .env file (optional)", default=None
     )
 
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    skip_flags = _extract_skip_flags(unknown, parser)
 
-    script_args = [args.pipeline_dir]
+    script_args = list(skip_flags) + [args.pipeline_dir]
     if args.env:
         script_args.extend(["--env-file", args.env])
 
@@ -78,7 +91,7 @@ def cli_entry():
         description="quindecagon: Unified Clinical Security Assurance & Verification Framework",
     )
     parser.add_argument(
-        "-v", "--version", action="version", version="quindecagon 0.5.0"
+        "-v", "--version", action="version", version=f"quindecagon {__version__}"
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
@@ -113,7 +126,13 @@ def cli_entry():
         parser.print_help()
         sys.exit(0)
 
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    skip_flags = []
+    if unknown:
+        if args.command == "audit":
+            skip_flags = _extract_skip_flags(unknown, parser)
+        else:
+            parser.error(f"unrecognized arguments: {' '.join(unknown)}")
 
     if args.command in ["workflow", "init-ci"]:
         if args.command == "workflow" and getattr(
@@ -135,7 +154,7 @@ def cli_entry():
             )
         )
     elif args.command == "audit":
-        script_args = [args.pipeline_dir]
+        script_args = list(skip_flags) + [args.pipeline_dir]
         if args.env:
             script_args.extend(["--env-file", args.env])
         sys.exit(run_script("docker_run.sh", script_args))

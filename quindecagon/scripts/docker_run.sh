@@ -1,6 +1,6 @@
 #!/bin/bash
 
-VERSION="0.4.0"
+VERSION="0.6.0"
 DIGEST=""
 
 if [ -n "$DIGEST" ]; then
@@ -61,11 +61,13 @@ else
 fi
 # --- Argument Handling ---
 TARGET_DIR=""
+EXPLICIT_ENV_FILE="false"
 # Loop through arguments to handle flags
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file)
             ENV_FILE="$2"
+            EXPLICIT_ENV_FILE="true"
             shift 2
             ;;
         --skip-snyk)
@@ -156,6 +158,19 @@ if [[ "$ENV_FILE" != /* ]]; then
     ENV_FILE="$CWD/$ENV_FILE"
 fi
 
+# Helper: return 0 if $1 is equal to or inside $2
+_is_inside_dir() {
+    local child="$1"
+    local parent="$2"
+    [[ "$child" == "$parent" || "$child" == "$parent/"* ]]
+}
+
+# Do not auto-load $CWD/.env or $CWD/cosign.pub when $CWD is inside TARGET_DIR
+if [ "$EXPLICIT_ENV_FILE" = "false" ] && [ "$ENV_FILE" = "$CWD/.env" ] && _is_inside_dir "$CWD" "$TARGET_DIR"; then
+    echo "ℹ️  Ignoring .env inside audited target directory; pass --env-file explicitly if intended."
+    ENV_FILE=""
+fi
+
 # --- Locate and Mount Cosign Public Key if present ---
 HOST_COSIGN_KEY=""
 if [ -n "$COSIGN_PUBLIC_KEY" ]; then
@@ -173,7 +188,7 @@ if [ -n "$HOST_COSIGN_KEY" ] && [ -f "$HOST_COSIGN_KEY" ]; then
 elif [ -f "$HOME/.cosign/cosign.pub" ]; then
     COSIGN_KEY_MOUNT_ARGS=(-v "$HOME/.cosign/cosign.pub:/app/cosign.pub:ro")
     echo "🔑 Mounted default Cosign public key from ~/.cosign/cosign.pub"
-elif [ -f "$CWD/cosign.pub" ]; then
+elif [ -f "$CWD/cosign.pub" ] && ! _is_inside_dir "$CWD" "$TARGET_DIR"; then
     COSIGN_KEY_MOUNT_ARGS=(-v "$CWD/cosign.pub:/app/cosign.pub:ro")
     echo "🔑 Mounted default Cosign public key from current directory"
 else
@@ -199,34 +214,40 @@ else
 fi
 
 ENV_FILE_ARGS=()
-if [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
-    ENV_FILE_ARGS=(--env-file "$ENV_FILE")
-    echo "📄 Using environment file: $ENV_FILE"
+SAFE_ENV_FILE=""
+if [ "$EXPLICIT_ENV_FILE" = "true" ] && [ ! -f "$ENV_FILE" ]; then
+    echo "❌ Error: Specified --env-file '$ENV_FILE' does not exist."
+    exit 1
+elif [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
+    SAFE_ENV_FILE=$(mktemp)
+    chmod 600 "$SAFE_ENV_FILE"
+    trap 'rm -f "$SAFE_ENV_FILE"' EXIT
+    grep -E '^(SNYK_TOKEN|COSIGN_PUBLIC_KEY|COSIGN_CERT_IDENTITY_REGEXP|COSIGN_CERT_OIDC_ISSUER|DOCKER_HOST|CVSS_THRESHOLD|GRYPE_SEVERITY_THRESHOLD|DOCKER_SCOUT_THRESHOLD|CLEANUP_IMAGES)=' "$ENV_FILE" > "$SAFE_ENV_FILE" || true
+    ENV_FILE_ARGS=(--env-file "$SAFE_ENV_FILE")
+    echo "📄 Using allowlisted variables from environment file: $ENV_FILE"
 else
     echo "ℹ️  No .env file found; proceeding with default environment variables."
 fi
 
-docker run --rm -it \
-  -v "/var/run/docker.sock:/var/run/docker.sock" \
-  "${DOCKER_GROUP_ARGS[@]}" \
+PIPELINE_NAME="$(basename "$TARGET_DIR")"
+RUN_SUBDIR="${PIPELINE_NAME}_$(date +%Y-%m-%d_%H-%M)"
+HOST_RUN_DIR="$REPORTS_DIR/$RUN_SUBDIR"
+mkdir -p "$HOST_RUN_DIR/raw" "$HOST_RUN_DIR/final"
+
+echo "🛡️  Phase 1/2: Running isolated static analysis (--network=none, no Docker socket, no secrets)..."
+docker run --rm \
+  --network=none \
   -v "$TARGET_DIR:/target:ro" \
-  -v "$REPORTS_DIR:/app/reports" \
-  -v "$PKG_DIR/report.qmd:/app/report.qmd" \
-  -v "$PKG_DIR/scripts:/app/scripts" \
+  -v "$HOST_RUN_DIR:/app/reports/$RUN_SUBDIR" \
+  -v "$PKG_DIR/report.qmd:/app/report.qmd:ro" \
+  -v "$PKG_DIR/scripts:/app/scripts:ro" \
   -v "$PKG_DIR/config:/app/config:ro" \
-  "${COSIGN_KEY_MOUNT_ARGS[@]}" \
-  "${ENV_FILE_ARGS[@]}" \
   --env "TEXMFVAR=/tmp/texmf-var" \
   --env "TEXMFCACHE=/tmp/texmf-cache" \
   --env "XDG_CACHE_HOME=/tmp/xdg-cache" \
   --env "HOME=/tmp" \
-  --env "SKIP_SNYK=${SKIP_SNYK:-false}" \
+  --env "REPORT_DIR=/app/reports/$RUN_SUBDIR" \
   --env "SKIP_GITLEAKS=${SKIP_GITLEAKS:-false}" \
-  --env "SKIP_TRIVY=${SKIP_TRIVY:-false}" \
-  --env "SKIP_DOCKER_SCOUT=${SKIP_DOCKER_SCOUT:-false}" \
-  --env "SKIP_SYFT=${SKIP_SYFT:-false}" \
-  --env "SKIP_GRYPE=${SKIP_GRYPE:-false}" \
-  --env "SKIP_COSIGN=${SKIP_COSIGN:-false}" \
   --env "SKIP_SEMGREP=${SKIP_SEMGREP:-false}" \
   --env "SKIP_BANDIT=${SKIP_BANDIT:-false}" \
   --env "SKIP_FLAKE8=${SKIP_FLAKE8:-false}" \
@@ -235,9 +256,49 @@ docker run --rm -it \
   --env "SKIP_NFCORE_LINT=${SKIP_NFCORE_LINT:-false}" \
   --env "SKIP_NF_CONFIG=${SKIP_NF_CONFIG:-false}" \
   --env "SKIP_REPRODUCIBILITY=${SKIP_REPRODUCIBILITY:-false}" \
-  --env "PIPELINE_NAME=$(basename "$TARGET_DIR")" \
-  --env "PIPELINE_PATH=$TARGET_DIR" \
+  --env "PIPELINE_NAME=${PIPELINE_NAME}" \
+  --env "PIPELINE_PATH=${TARGET_DIR}" \
+  --env "AUDIT_RUN_COMMAND=${AUDIT_RUN_COMMAND}" \
+  "$IMAGE_NAME" \
+  bash scripts/run_all_checks.sh --phase static /target
+PHASE1_RC=$?
+
+# Host boundary re-validation of discovered image references before Phase 2
+if [ -f "$HOST_RUN_DIR/raw/images.txt" ]; then
+  VALIDATED_IMAGES=$(grep -E '^[a-zA-Z0-9][a-zA-Z0-9._/-]*(:[a-zA-Z0-9._-]+)?(@sha256:[a-f0-9]{64})?$' "$HOST_RUN_DIR/raw/images.txt" | grep -v '\.\.' | sort -u || true)
+  printf '%s\n' "$VALIDATED_IMAGES" | sed '/^$/d' > "$HOST_RUN_DIR/raw/images.txt"
+fi
+
+echo "🐳 Phase 2/2: Running container scanners & reporting (no /target mount)..."
+docker run --rm \
+  -v "/var/run/docker.sock:/var/run/docker.sock" \
+  "${DOCKER_GROUP_ARGS[@]}" \
+  -v "$HOST_RUN_DIR:/app/reports/$RUN_SUBDIR" \
+  -v "$PKG_DIR/report.qmd:/app/report.qmd:ro" \
+  -v "$PKG_DIR/scripts:/app/scripts:ro" \
+  -v "$PKG_DIR/config:/app/config:ro" \
+  "${COSIGN_KEY_MOUNT_ARGS[@]}" \
+  "${ENV_FILE_ARGS[@]}" \
+  --env "TEXMFVAR=/tmp/texmf-var" \
+  --env "TEXMFCACHE=/tmp/texmf-cache" \
+  --env "XDG_CACHE_HOME=/tmp/xdg-cache" \
+  --env "HOME=/tmp" \
+  --env "REPORT_DIR=/app/reports/$RUN_SUBDIR" \
+  --env "SKIP_SNYK=${SKIP_SNYK:-false}" \
+  --env "SKIP_TRIVY=${SKIP_TRIVY:-false}" \
+  --env "SKIP_DOCKER_SCOUT=${SKIP_DOCKER_SCOUT:-false}" \
+  --env "SKIP_SYFT=${SKIP_SYFT:-false}" \
+  --env "SKIP_GRYPE=${SKIP_GRYPE:-false}" \
+  --env "SKIP_COSIGN=${SKIP_COSIGN:-false}" \
+  --env "PIPELINE_NAME=${PIPELINE_NAME}" \
+  --env "PIPELINE_PATH=${TARGET_DIR}" \
   --env "COSIGN_PUBLIC_KEY=/app/cosign.pub" \
   --env "AUDIT_RUN_COMMAND=${AUDIT_RUN_COMMAND}" \
   "$IMAGE_NAME" \
-  bash scripts/run_all_checks.sh /target
+  bash scripts/run_all_checks.sh --phase containers /tmp
+PHASE2_RC=$?
+
+if [ "$PHASE1_RC" -ne 0 ] || [ "$PHASE2_RC" -ne 0 ]; then
+  exit 1
+fi
+exit 0

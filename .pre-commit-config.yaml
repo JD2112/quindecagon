@@ -1,0 +1,47 @@
+exclude: '^(site|reports|discussions|manuscript|dist|quindecagon\.egg-info)/'
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ['--maxkb=5000']
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.18.4
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.7.10
+    hooks:
+      - id: bandit
+        args: ['-r', 'quindecagon', '-ll']
+        pass_filenames: false
+
+  - repo: https://github.com/psf/black
+    rev: 24.10.0
+    hooks:
+      - id: black
+
+  - repo: https://github.com/pycqa/flake8
+    rev: 7.1.1
+    hooks:
+      - id: flake8
+        args: ['--select=E9,F63,F7,F82']
+
+  - repo: local
+    hooks:
+      - id: pytest-check
+        name: Pytest Unit Test Suite
+        entry: pytest -v
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+

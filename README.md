@@ -1,7 +1,7 @@
 # quindecagon: Clinical Pipeline Integrity & Security Framework
 
 [![quindecagon CI](https://github.com/JD2112/quindecagon/actions/workflows/ci.yml/badge.svg)](https://github.com/JD2112/quindecagon/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-0.5.0-007EC6.svg?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-0.6.0-007EC6.svg?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](LICENSE)
 [![Clinical Compliance](https://img.shields.io/badge/Compliance-CAP%20%2F%20CLIA%20%2F%20HIPAA-7023B0.svg?style=flat-square)](docs/checkers.md)
 [![Security Gates](https://img.shields.io/badge/Security%20Gates-15%20Scanners-success.svg?style=flat-square)](#-security-checks)
@@ -137,7 +137,7 @@ jobs:
       deploy-badges: true
 ```
 
-Whenever commits land on `main` or `dev`, Quindecagon executes inside `jd21/quindecagon:0.4.0` in root mode, generates dynamic audit JSON endpoints, and commits them to your pipeline's `badges` branch for live Shields.io endpoint display.
+Whenever commits land on `main` or `dev`, Quindecagon executes inside `jd21/quindecagon:0.5.0` as an unprivileged user (`contents: read`, `persist-credentials: false`), uploads `badges_data/`, and a separate `deploy-badges` job (`contents: write`) commits the dynamic Shields.io JSON endpoints to your pipeline's `badges` branch.
 
 > **Zero-Install Alternative:** If you prefer not to install anything locally, you can simply create `.github/workflows/quindecagon-audit.yml` in your repository with the YAML above.
 
@@ -148,13 +148,13 @@ Whenever commits land on `main` or `dev`, Quindecagon executes inside `jd21/quin
 Run a full security and compliance audit against a pipeline directory using the zero-configuration container runner:
 
 ```bash
-# Run against a Nextflow pipeline directory
+# Run against a Nextflow pipeline directory (supports --skip-* flags)
 quindecagon audit /path/to/your/nextflow-pipeline
 # or directly via the helper script
 ./quindecagon/scripts/docker_run.sh /path/to/your/nextflow-pipeline
 ```
 
-> **Security Note:** Mounting `/var/run/docker.sock` allows the container to communicate with the host's Docker daemon. While this is necessary for `quindecagon` to auto-discover and scan your pipeline's running containers, you should only run the container in environments you trust, as mounting the Docker socket grants the container root-level control over the host's Docker daemon.
+> **Security Note (Two-Container Isolation):** `docker_run.sh` splits execution into two isolated containers: **Phase 1** runs static pipeline analyzers (`nextflow config`, `nf-core lint`, R, Python, Semgrep, Gitleaks) with `--network=none`, **no** Docker socket, and **no** secrets; **Phase 2** mounts `/var/run/docker.sock` and allowlisted environment variables to run container scanners **without** mounting `/target`. Because Phase 2 communicates with the host Docker daemon, still run `quindecagon` only in trusted host environments.
 
 ---
 
@@ -252,34 +252,24 @@ Every check is **optional**. If a tool isn't installed, the check is skipped wit
 ```
 quindecagon/
 ├── Dockerfile                  # Hardened Ubuntu 24.04 container with all tools
-├── run_all_checks.sh           # Main orchestrator (entry point)
-├── config/
-│   └── config.env              # Thresholds, image names, scanner settings
-├── scripts/
-│   ├── run_nfcore_lint.sh      # nf-core lint
-│   ├── validate_nextflow_config.sh
-│   ├── run_semgrep.sh          # Semgrep static analysis
-│   ├── run_bandit.sh           # Bandit Python SAST
-│   ├── run_flake8.sh           # Flake8 Python linter
-│   ├── run_r_audit.sh          # R lintr & oysteR security scan
-│   ├── run_trivy.sh            # Trivy image scan
-│   ├── run_snyk.sh             # Snyk container test
-│   ├── run_docker_scout.sh     # Docker Scout CVE scan
-│   ├── run_syft_grype.sh       # SBOM generation + Grype scan
-│   ├── check_cosign.sh         # Cosign signature verification
-│   ├── check_reproducibility.sh
-│   ├── check_provenance.sh
-│   ├── generate_report.sh      # Quarto HTML/PDF report generation
-│   └── sign_images.sh          # Batch Cosign signing utility
-├── report.qmd                  # Quarto report template
-├── cosign.pub                  # Public key for signature verification
+├── THREAT-MODEL.md             # Repository threat model & security invariants
+├── .pre-commit-config.yaml     # Gitleaks, Bandit, Black, Flake8 & pytest hooks
+├── tests/                      # Unit & security regression test suite (pytest)
+├── quindecagon/
+│   ├── cli.py                  # Unified CLI (audit, report, init-ci, workflow)
+│   ├── workflow.py             # GitHub Actions CI generator & badge injector
+│   ├── scoring.py              # Shared clinical compliance grading & escaping
+│   ├── discover.py             # Config-level & static OCI container discovery
+│   ├── config/
+│   │   ├── config.env          # Thresholds, image names, scanner settings
+│   │   └── gitleaks.toml       # Bundled default Gitleaks ruleset
+│   ├── scripts/
+│   │   ├── docker_run.sh       # Two-container isolated Docker runner
+│   │   ├── run_all_checks.sh   # Phased orchestrator (--phase static|containers)
+│   │   ├── generate_html_dashboard.py  # 100% offline HTML cockpit renderer
+│   │   └── ...                 # Individual scanner & report scripts
+│   └── report.qmd              # Quarto PDF/HTML report template
 └── reports/                    # Generated reports (never in target dir)
-    ├── your-pipeline_2026-04-30_08-45/
-    │   ├── raw/                #   JSON outputs from each scanner
-    │   └── final/              #   Rendered HTML report
-    └── your-pipeline_2026-04-30_14-20/
-        ├── raw/
-        └── final/
 ```
 
 ## Configuration

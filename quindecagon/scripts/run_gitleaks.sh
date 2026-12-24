@@ -10,17 +10,19 @@ if [ -d "${PIPELINE_DIR}/.git" ]; then
   IS_GIT=true
 fi
 
+GITLEAKS_CONFIG="$(dirname "$0")/../config/gitleaks.toml"
+
 if [ "$IS_GIT" = "true" ]; then
-  gitleaks detect --source="${PIPELINE_DIR}" --report-format=json --report-path="${RAW_DIR}/gitleaks_findings_raw.json" --redact > /dev/null 2>&1
+  gitleaks detect --source="${PIPELINE_DIR}" --config="${GITLEAKS_CONFIG}" --gitleaks-ignore-path=/dev/null --report-format=json --report-path="${RAW_DIR}/gitleaks_findings_raw.json" --redact > /dev/null 2>&1
   G_EXIT=$?
   if [ -f "${RAW_DIR}/gitleaks_findings_raw.json" ]; then
-    jq '[.[] | select(.File | test("\\.(png|jpg|jpeg|pdf|zip|gz|lock|webp|txt)$") | not)]' "${RAW_DIR}/gitleaks_findings_raw.json" > "${RAW_DIR}/gitleaks_findings.json" 2>/dev/null
+    jq '[.[] | select(.File | test("\\.(png|jpg|jpeg|pdf|zip|gz|webp)$") | not)]' "${RAW_DIR}/gitleaks_findings_raw.json" > "${RAW_DIR}/gitleaks_findings.json" 2>/dev/null
   fi
 else
-  gitleaks detect --no-git --source="${PIPELINE_DIR}" --report-format=json --report-path="${RAW_DIR}/gitleaks_findings_raw.json" --redact > /dev/null 2>&1
+  gitleaks detect --no-git --source="${PIPELINE_DIR}" --config="${GITLEAKS_CONFIG}" --gitleaks-ignore-path=/dev/null --report-format=json --report-path="${RAW_DIR}/gitleaks_findings_raw.json" --redact > /dev/null 2>&1
   G_EXIT=$?
   if [ -f "${RAW_DIR}/gitleaks_findings_raw.json" ]; then
-    jq '[.[] | select(.File | test("\\.(png|jpg|jpeg|pdf|zip|gz|lock|webp|txt)$") | not)]' "${RAW_DIR}/gitleaks_findings_raw.json" > "${RAW_DIR}/gitleaks_findings.json" 2>/dev/null
+    jq '[.[] | select(.File | test("\\.(png|jpg|jpeg|pdf|zip|gz|webp)$") | not)]' "${RAW_DIR}/gitleaks_findings_raw.json" > "${RAW_DIR}/gitleaks_findings.json" 2>/dev/null
   fi
 fi
 

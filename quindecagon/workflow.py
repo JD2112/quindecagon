@@ -74,7 +74,7 @@ jobs:
 
 
 def get_standalone_workflow_yaml(
-    container_image="jd21/quindecagon:0.4.0", badges_branch="badges"
+    container_image="jd21/quindecagon:0.6.0", badges_branch="badges"
 ):
     """Generates a standalone self-contained workflow running the Quindecagon container."""
     return f"""name: Security & Compliance Audit
@@ -91,19 +91,22 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   quindecagon-audit:
     name: 'Quindecagon Audit Suite'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     container:
       image: {container_image}
-      options: --user root
 
     steps:
       - name: Check out pipeline code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Run Quindecagon Audit Suite
         id: audit
@@ -134,22 +137,29 @@ jobs:
           # 1. Gitleaks Scan
           print("[1/6] Running Gitleaks secret scan...")
           res = subprocess.run(
-              ["gitleaks", "detect", "--source=.", "--no-git", "--report-format=json", "--report-path=gitleaks.json"],
+              ["gitleaks", "detect", "--source=.", "--no-git", "--config=/app/config/gitleaks.toml", "--gitleaks-ignore-path=/dev/null", "--redact", "--report-format=json", "--report-path=gitleaks.json"],
               capture_output=True, text=True
           )
           leaks_count = 0
-          if os.path.exists("gitleaks.json") and os.path.getsize("gitleaks.json") > 0:
+          if res.returncode not in (0, 1):
+              leaks_count = -1
+          elif os.path.exists("gitleaks.json") and os.path.getsize("gitleaks.json") > 0:
               try:
                   with open("gitleaks.json") as f:
                       raw_leaks = json.load(f)
-                      ignored = ["venv", ".venv", ".git"]
-                      real_leaks = [l for l in raw_leaks if not any(x in l.get("File", "") for x in ignored)]
+                      ignored_roots = {{".git", ".venv", "venv"}}
+                      real_leaks = [
+                          l for l in raw_leaks
+                          if l.get("File", "").replace("\\\\", "/").removeprefix("./").split("/", 1)[0] not in ignored_roots
+                      ]
                       leaks_count = len(real_leaks)
               except Exception:
-                  leaks_count = 0
+                  leaks_count = -1
 
           if leaks_count == 0:
               badges["secrets"] = make_badge(label="secrets", message="clean", color="brightgreen")
+          elif leaks_count < 0:
+              badges["secrets"] = make_badge(label="secrets", message="scan error", color="red")
           else:
               badges["secrets"] = make_badge(label="secrets", message=f"{{leaks_count}} detected", color="red")
           summary["secrets"] = leaks_count
@@ -157,7 +167,7 @@ jobs:
           # 2. Flake8 Linting
           print("[2/6] Running Flake8 Python linting...")
           subprocess.run(
-              ["flake8", "--exclude=.nf-core,work,venv,.venv,node_modules,tests,docs,site-packages,reports,.git,assets",
+              ["flake8", "--isolated", "--exclude=.nf-core,work,venv,.venv,node_modules,tests,docs,site-packages,reports,.git,assets",
                "--ignore=E501,W503", "--format=json", "--output-file=flake8.json", "--exit-zero", "."],
               capture_output=True, text=True
           )
@@ -248,11 +258,18 @@ jobs:
               summary["r_files"] > 0,
               summary.get("nfcore", {{}}).get("passed", 0) > 50
           ])
-          badges["quindecagon"] = make_badge(
-              label="quindecagon",
-              message="verified",
-              color="brightgreen" if passed_categories >= 3 else "yellow"
-          )
+          if leaks_count != 0:
+              badges["quindecagon"] = make_badge(
+                  label="quindecagon",
+                  message="action required",
+                  color="red"
+              )
+          else:
+              badges["quindecagon"] = make_badge(
+                  label="quindecagon",
+                  message="verified",
+                  color="brightgreen" if passed_categories >= 3 else "yellow"
+              )
 
           # Write all badge endpoints
           os.makedirs("badges_data", exist_ok=True)
@@ -272,17 +289,30 @@ jobs:
           name: quindecagon-audit-summary
           path: |
             badges_data/
-            *.json
-            *.spdx.json
+            sbom.spdx.json
+            flake8.json
+
+  deploy-badges:
+    name: 'Deploy Audit Badges'
+    needs: quindecagon-audit
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Audit Summary Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: quindecagon-audit-summary
+          path: badges_artifact
 
       - name: Deploy Badges to badges branch
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
         run: |
           git config --global --add safe.directory '*'
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
-          cd badges_data
+          cd badges_artifact/badges_data
           git init
           git checkout -b {badges_branch}
           git add *.json
@@ -401,6 +431,14 @@ def create_workflow(
     workflow_path = workflow_file or os.path.join(
         target_dir, ".github", "workflows", "quindecagon-audit.yml"
     )
+    real_target = os.path.realpath(target_dir)
+    if workflow_file is None:
+        real_workflow = os.path.realpath(workflow_path)
+        if os.path.commonpath([real_target, real_workflow]) != real_target:
+            print(
+                f"❌ Error: Workflow destination '{workflow_path}' resolves outside '{target_dir}'."
+            )
+            return 1
     rel_workflow_path = os.path.relpath(workflow_path, target_dir)
 
     print(f"⚙️  Workflow mode: \033[1;32m{mode}\033[0m (file: {rel_workflow_path})")
@@ -426,7 +464,13 @@ def create_workflow(
     # 4. Handle README badges injection
     if badges:
         readme_path = os.path.join(target_dir, "README.md")
-        if os.path.exists(readme_path):
+        if os.path.exists(readme_path) or os.path.islink(readme_path):
+            real_readme = os.path.realpath(readme_path)
+            if os.path.commonpath([real_target, real_readme]) != real_target:
+                print(
+                    f"❌ Error: README.md resolves outside target directory '{target_dir}'."
+                )
+                return 1
             with open(readme_path, "r", encoding="utf-8") as f:
                 old_readme = f.read()
 

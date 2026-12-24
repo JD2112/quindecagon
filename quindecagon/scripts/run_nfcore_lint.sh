@@ -26,9 +26,9 @@ cp -r "${PIPELINE_DIR}"/.[!.]* "${WRITABLE_TARGET}/" 2>/dev/null || true
 
 # Navigate to the writable pipeline directory
 pushd "${WRITABLE_TARGET}" > /dev/null
+EXIT_CODE=0
 LINT_OUTPUT=$(nf-core lint \
-  --json "${RAW_DIR}/nfcore_lint.json" 2>&1) || true
-EXIT_CODE=$?
+  --json "${RAW_DIR}/nfcore_lint.json" 2>&1) || EXIT_CODE=$?
 popd > /dev/null
 
 # Echo the output for the log

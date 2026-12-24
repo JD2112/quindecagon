@@ -6,7 +6,11 @@ export DOCKER_CONFIG="$HOME/.docker"
 mkdir -p ${RAW_DIR}
 
 echo "DEBUG: Discovering containers in: ${PIPELINE_DIR}"
-IMAGES=$(discover_containers "${PIPELINE_DIR}")
+if [ -s "${RAW_DIR}/images.txt" ]; then
+  IMAGES=$(grep -E '^[a-zA-Z0-9][a-zA-Z0-9._/-]*(:[a-zA-Z0-9._-]+)?(@sha256:[a-f0-9]{64})?$' "${RAW_DIR}/images.txt" | grep -v '\.\.' | sort -u)
+else
+  IMAGES=$(discover_containers "${PIPELINE_DIR}")
+fi
 echo "DEBUG: Found images: ${IMAGES}"
 
 # Dynamically locate docker or standalone docker-scout binary
@@ -56,7 +60,7 @@ while IFS= read -r IMG; do
   echo "  🔍 Scanning: $IMG"
   
   # Clean up name for file system
-  SAFE_NAME=$(echo "$IMG" | sed 's|[/:@]|_|g')
+  SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
   
   # IMPORTANT: Use registry:// prefix for SHA-based images
   TARGET_IMG="registry://$IMG"
@@ -77,7 +81,8 @@ while IFS= read -r IMG; do
         echo "    ❌ Vulnerabilities found above ${DOCKER_SCOUT_THRESHOLD}"
         FAILED=1
     else
-        echo "    ⚠️ Scan error (Check ${RAW_DIR}/docker_scout_${SAFE_NAME}_err.log)"
+        echo "    ❌ Scan error (Check ${RAW_DIR}/docker_scout_${SAFE_NAME}_err.log)"
+        FAILED=1
     fi
   else
     echo "    ✅ Clean"

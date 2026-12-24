@@ -50,7 +50,7 @@ graph TD
 Every audit run deterministic compiles two highly aesthetic, readable compliance deliverables:
 
 1.  **Quarto PDF Document**: A formal, typeset clinical certification report suitable for submitting to CAP/CLIA auditors, styled using tcolorbox matrices and complete regulatory citations.
-2.  **HTML Interactive Cockpit**: A single-screen, modern, semi-transparent dashboard built with custom glassmorphic styling, containing a live dark-themed raw telemetry log explorer for forensic investigations.
+2.  **HTML Interactive Cockpit**: A single-screen, 100% offline dashboard with self-contained CSS (no external CDN scripts) and a live dark-themed raw telemetry log explorer for forensic investigations.
 
 ## Credits
 
@@ -74,7 +74,7 @@ We thank the **Core Facility of Linköping University** and **Clinical Genomics 
 
 ## Run with
 
-[![](https://img.shields.io/badge/Python-%E2%89%A53.8-blue?logo=python)](https://www.python.org/)
+[![](https://img.shields.io/badge/Python-%E2%89%A53.9-blue?logo=python)](https://www.python.org/)
 [![](https://img.shields.io/badge/Docker-supported-blue?logo=docker)](https://www.docker.com/)
 [![](https://img.shields.io/badge/Nextflow-auditing-brightgreen)](https://www.nextflow.io/)
 [![](https://img.shields.io/badge/Quarto-reports-blue)](https://quarto.org/)
@@ -116,7 +116,7 @@ We thank the **Core Facility of Linköping University** and **Clinical Genomics 
 
 ## Get Help
 
-- [GitHub Issues](https://github.com/JD2112/milou/issues)
+- [GitHub Issues](https://github.com/JD2112/quindecagon/issues)
 
 </div>
 

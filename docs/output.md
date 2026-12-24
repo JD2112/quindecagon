@@ -22,7 +22,7 @@ Designed using professional LaTeX/Quarto typesetting engines, the **Quarto PDF C
 
 ## 2. HTML Compliance Cockpit Dashboard (Live Demo)
 
-The **Interactive HTML Cockpit** is a single-screen, modern, responsive portal. It is styled with custom glassmorphism and is built to serve as a fast developer/compliance dashboard. 
+The **Interactive HTML Cockpit** is a single-screen, modern, responsive portal. It uses self-contained inline CSS with zero external CDN scripts so it renders 100% offline in air-gapped clinical environments.
 
 Below is the live telemetry layout matching the actual clinical audit log from the latest **TwistNext** methylation pipeline validation run:
 

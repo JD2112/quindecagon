@@ -27,8 +27,10 @@
 #
 #================================================================================
 
-# --- Stage 1: Hardened Go Builder (Go 1.26 for forward compatibility) ---
-FROM golang:1.26-alpine AS builder
+# --- Stage 1: Hardened Go Builder (pin via @sha256: from `docker buildx imagetools inspect`) ---
+ARG BASE_GO_IMAGE=golang:1.26-alpine
+ARG BASE_UBUNTU_IMAGE=ubuntu:24.04
+FROM ${BASE_GO_IMAGE} AS builder
 ENV GOBIN=/go/bin
 RUN apk add --no-cache build-base git
 
@@ -70,7 +72,7 @@ RUN CGO_ENABLED=0 go install -ldflags "-s -w" github.com/evanw/esbuild/cmd/esbui
 
 
 # --- Stage 2: Final Hardened Runtime (Cleaned Ubuntu 24.04) ---
-FROM ubuntu:24.04
+FROM ${BASE_UBUNTU_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive
 
 # 1. Full System Scrub + Removal of vulnerable system python packages
@@ -89,11 +91,15 @@ COPY --from=builder /go/bin/cosign /usr/local/bin/cosign
 COPY --from=builder /go/bin/trivy /usr/local/bin/trivy
 COPY --from=builder /go/bin/esbuild /usr/local/bin/hardened-esbuild
 
-# 3. Install Nextflow (v25.10.4)
+# 3. Install Nextflow (v25.10.4) — download first, verify optional SHA-256
 ENV NEXTFLOW_VERSION=25.10.4
-RUN curl -sSfL https://get.nextflow.io | bash && \
+ARG NEXTFLOW_SHA256=""
+RUN curl -sSfL -o /tmp/get-nextflow.sh https://get.nextflow.io && \
+    if [ -n "${NEXTFLOW_SHA256}" ]; then echo "${NEXTFLOW_SHA256}  /tmp/get-nextflow.sh" | sha256sum -c -; fi && \
+    bash /tmp/get-nextflow.sh && \
     mv nextflow /usr/local/bin/ && \
-    chmod +x /usr/local/bin/nextflow
+    chmod +x /usr/local/bin/nextflow && \
+    rm -f /tmp/get-nextflow.sh
 
 # 4. Install Python Dashboard & Security Tools with patched deps
 RUN pip3 install --upgrade --ignore-installed 'setuptools>=78.1.1' 'wheel>=0.46.2' 'cryptography>=43.0.1' --break-system-packages && \
@@ -115,14 +121,20 @@ RUN pip3 install --upgrade --ignore-installed 'setuptools>=78.1.1' 'wheel>=0.46.
 # 5. Install R Security Auditing Tools (lintr, oysteR, riskmetric, jsonlite)
 RUN Rscript -e "install.packages(c('jsonlite', 'lintr', 'oysteR', 'riskmetric'), repos='https://cloud.r-project.org')"
 
-# 6. Install nf-test (Official script)
-RUN curl -fsSL https://code.askimed.com/install/nf-test | bash && mv nf-test /usr/local/bin/
+# 6. Install nf-test (download first, verify optional SHA-256)
+ARG NFTEST_SHA256=""
+RUN curl -fsSL -o /tmp/install-nf-test.sh https://code.askimed.com/install/nf-test && \
+    if [ -n "${NFTEST_SHA256}" ]; then echo "${NFTEST_SHA256}  /tmp/install-nf-test.sh" | sha256sum -c -; fi && \
+    bash /tmp/install-nf-test.sh && mv nf-test /usr/local/bin/ && \
+    rm -f /tmp/install-nf-test.sh
 
 # 7. Atomic Installation & Hardening of Quarto (v1.9.37)
 ENV QUARTO_VERSION=1.9.37
+ARG QUARTO_SHA256=""
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then Q_ARCH="arm64"; Q_DIR="aarch64"; else Q_ARCH="amd64"; Q_DIR="x86_64"; fi && \
-    curl -o quarto.deb -L https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-${Q_ARCH}.deb && \
+    curl -o quarto.deb -fL https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-${Q_ARCH}.deb && \
+    if [ -n "${QUARTO_SHA256}" ]; then echo "${QUARTO_SHA256}  quarto.deb" | sha256sum -c -; fi && \
     apt-get update && apt-get install -y --no-install-recommends ./quarto.deb && \
     rm -f /opt/quarto/bin/tools/${Q_DIR}/esbuild && \
     cp /usr/local/bin/hardened-esbuild /opt/quarto/bin/tools/${Q_DIR}/esbuild && \
@@ -154,25 +166,34 @@ RUN quarto install tinytex && \
         ltxcmds etexcmds pdftexcmds hycolor kvsetkeys \
         kvdefinekeys && \
     /opt/tinytex/bin/*/tlmgr path add && \
-    chmod -R 777 /opt/tinytex
+    chmod -R a+rX /opt/tinytex
 
-# 10. Install Gitleaks (Architecture Aware)
+# 10. Install Gitleaks (Architecture Aware, optional SHA-256 verification)
+ARG GITLEAKS_SHA256=""
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then G_ARCH="arm64"; else G_ARCH="x64"; fi && \
     G_VER="8.18.2" && \
     curl -fLo /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${G_VER}/gitleaks_${G_VER}_linux_${G_ARCH}.tar.gz" && \
+    if [ -n "${GITLEAKS_SHA256}" ]; then echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -; fi && \
     tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks && \
     chmod +x /usr/local/bin/gitleaks && \
     rm -f /tmp/gitleaks.tar.gz
 
-# 11. Install Snyk CLI (Architecture Aware)
+# 11. Install Snyk CLI (Pinned Version, Architecture Aware, optional SHA-256 verification)
+ARG SNYK_VERSION=v1.1296.0
+ARG SNYK_SHA256=""
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then SNYK_BIN="snyk-linux-arm64"; else SNYK_BIN="snyk-linux"; fi && \
-    curl -fLo /usr/local/bin/snyk "https://static.snyk.io/cli/latest/${SNYK_BIN}" && \
+    curl -fLo /usr/local/bin/snyk "https://downloads.snyk.io/cli/${SNYK_VERSION}/${SNYK_BIN}" && \
+    if [ -n "${SNYK_SHA256}" ]; then echo "${SNYK_SHA256}  /usr/local/bin/snyk" | sha256sum -c -; fi && \
     chmod +x /usr/local/bin/snyk
 
-# 12. Install Docker Scout CLI
-RUN curl -sSfL https://raw.githubusercontent.com/docker/scout-cli/main/install.sh | sh -s -- -b /usr/local/bin
+# 12. Install Docker Scout CLI (download first, verify optional SHA-256)
+ARG DOCKER_SCOUT_SHA256=""
+RUN curl -sSfL -o /tmp/install-scout.sh https://raw.githubusercontent.com/docker/scout-cli/main/install.sh && \
+    if [ -n "${DOCKER_SCOUT_SHA256}" ]; then echo "${DOCKER_SCOUT_SHA256}  /tmp/install-scout.sh" | sha256sum -c -; fi && \
+    sh /tmp/install-scout.sh -b /usr/local/bin && \
+    rm -f /tmp/install-scout.sh
 
 # Add TinyTeX to PATH globally
 ENV PATH="/opt/tinytex/bin/x86_64-linux:/opt/tinytex/bin/aarch64-linux:${PATH}"
@@ -182,7 +203,7 @@ RUN groupadd -r pipeline && useradd -r -g pipeline -m -d /home/pipeline pipeline
 WORKDIR /app
 COPY . /app/
 RUN chmod -R +x /app/*/scripts/*.sh 2>/dev/null || true && \
-    chown -R pipeline:pipeline /app
+    chown -R pipeline:pipeline /app /opt/tinytex
 
 USER pipeline
 CMD ["bash", "scripts/run_all_checks.sh"]

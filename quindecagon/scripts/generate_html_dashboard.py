@@ -3,8 +3,25 @@ import os
 import sys
 import json
 import glob
-import hashlib
+import html as html_lib
 from datetime import datetime
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from quindecagon import __version__
+from quindecagon.scoring import (
+    evaluate_clinical_compliance,
+    filter_gitleaks_findings,
+    generate_report_fingerprint,
+    is_cosign_verified,
+    parse_sarif_docker_scout,
+)
+
+
+def _esc(value):
+    return html_lib.escape(str(value), quote=True)
 
 
 def load_json(filepath):
@@ -46,20 +63,17 @@ def generate_dashboard(raw_dir, output_html):
         except Exception:
             pass
 
-    # Escape HTML characters for the command string
-    esc_run_command = (
-        run_command.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&#x27;")
-    )
+    # Escape HTML characters for the header/command strings
+    esc_run_command = _esc(run_command)
+    esc_pipeline_name = _esc(pipeline_name)
+    esc_pipeline_path = _esc(pipeline_path)
+    version_label = f"v{__version__}"
 
     data = {
         "timestamp": datetime.now().strftime("%B %d, %Y at %H:%M:%S"),
         "pipeline_name": pipeline_name,
         "pipeline_path": pipeline_path,
-        "pipeline_version": "v0.4.0",
+        "pipeline_version": version_label,
         "metrics": {
             "total_images": 0,
             "sbom_images": 0,
@@ -102,7 +116,8 @@ def generate_dashboard(raw_dir, output_html):
         raw_files_embedded["gitleaks.json"] = gl
     if gl_findings:
         raw_files_embedded["gitleaks_findings.json"] = gl_findings
-        for leak in gl_findings:
+        active_gl_findings = filter_gitleaks_findings(gl_findings)
+        for leak in active_gl_findings:
             data["secrets"].append(
                 {
                     "file": leak.get("File", "Unknown"),
@@ -113,22 +128,26 @@ def generate_dashboard(raw_dir, output_html):
             )
             data["metrics"]["secrets_found"] += 1
 
-    # Python SAST (Bandit)
+    # Python SAST (Bandit) — prefer bandit_raw.json for detailed results
     bandit = load_json(os.path.join(raw_dir, "bandit.json"))
+    bandit_raw = load_json(os.path.join(raw_dir, "bandit_raw.json"))
     if bandit:
         raw_files_embedded["bandit.json"] = bandit
-        if "results" in bandit:
-            for res in bandit["results"]:
-                data["sast"].append(
-                    {
-                        "tool": "Bandit (Python)",
-                        "file": res.get("filename", ""),
-                        "line": res.get("line_number", 0),
-                        "severity": res.get("issue_severity", "MEDIUM"),
-                        "description": res.get("issue_text", ""),
-                    }
-                )
-                data["metrics"]["sast_issues"] += 1
+    if bandit_raw:
+        raw_files_embedded["bandit_raw.json"] = bandit_raw
+    bandit_detail = bandit_raw if isinstance(bandit_raw, dict) else bandit
+    if bandit_detail and "results" in bandit_detail:
+        for res in bandit_detail["results"]:
+            data["sast"].append(
+                {
+                    "tool": "Bandit (Python)",
+                    "file": res.get("filename", ""),
+                    "line": res.get("line_number", 0),
+                    "severity": res.get("issue_severity", "MEDIUM"),
+                    "description": res.get("issue_text", ""),
+                }
+            )
+            data["metrics"]["sast_issues"] += 1
 
     # Python Flake8
     flake8 = load_json(os.path.join(raw_dir, "flake8.json"))
@@ -231,24 +250,71 @@ def generate_dashboard(raw_dir, output_html):
     if nfcore_lint:
         raw_files_embedded["nfcore_lint.json"] = nfcore_lint
 
-    # Container Scans
-    trivy_files = glob.glob(os.path.join(raw_dir, "trivy_*.json"))
-    data["metrics"]["total_images"] = len(trivy_files)
+    # Container Scans — discover from images.txt first, then fall back to any per-image output
+    def _safe_img_name(img):
+        import re
 
-    for tf in trivy_files:
-        base_name = os.path.basename(tf).replace("trivy_", "").replace(".json", "")
-        display_name = base_name.replace("_", "/")
-        if display_name.count("/") > 2:
-            parts = display_name.rsplit("/", 1)
-            display_name = parts[0] + ":" + parts[1]
+        return re.sub(r"[^a-zA-Z0-9._-]", "_", img)
 
-        t_data = load_json(tf)
+    def _safe_img_name_legacy(img):
+        return img.replace("/", "_").replace(":", "_").replace("@", "_")
+
+    def _find_img_file(prefix, img_entry, suffix):
+        candidates = [
+            _safe_img_name(img_entry),
+            _safe_img_name_legacy(img_entry),
+            img_entry,
+        ]
+        for sn in candidates:
+            p = os.path.join(raw_dir, f"{prefix}_{sn}{suffix}")
+            if os.path.exists(p):
+                return p
+        return None
+
+    image_entries = []
+    images_txt = os.path.join(raw_dir, "images.txt")
+    if os.path.exists(images_txt):
+        image_entries = [
+            line.strip() for line in load_text(images_txt).splitlines() if line.strip()
+        ]
+    if not image_entries:
+        discovered_bases = []
+        for pattern, prefix, suffix in [
+            ("trivy_*.json", "trivy_", ".json"),
+            ("snyk_*.json", "snyk_", ".json"),
+            ("grype_*.json", "grype_", ".json"),
+            ("sbom_*.spdx.json", "sbom_", ".spdx.json"),
+            ("cosign_*.txt", "cosign_", ".txt"),
+            ("docker_scout_*_cves.json", "docker_scout_", "_cves.json"),
+        ]:
+            for path_item in sorted(glob.glob(os.path.join(raw_dir, pattern))):
+                fname = os.path.basename(path_item)
+                base = fname[len(prefix) : -len(suffix)]
+                if base and base not in discovered_bases:
+                    discovered_bases.append(base)
+        image_entries = discovered_bases
+
+    data["metrics"]["total_images"] = len(image_entries)
+
+    for img_entry in image_entries:
+        if "/" in img_entry or ":" in img_entry or "@" in img_entry:
+            base_name = _safe_img_name(img_entry)
+            display_name = img_entry
+        else:
+            base_name = img_entry
+            display_name = base_name.replace("_", "/")
+            if display_name.count("/") > 2:
+                parts = display_name.rsplit("/", 1)
+                display_name = parts[0] + ":" + parts[1]
+
+        trivy_path = _find_img_file("trivy", img_entry, ".json")
+        t_data = load_json(trivy_path) if trivy_path else None
         crit_count = 0
         high_count = 0
         top_cves = []
 
         if t_data:
-            raw_files_embedded[f"trivy_{base_name}.json"] = t_data
+            raw_files_embedded[os.path.basename(trivy_path)] = t_data
             if "Results" in t_data:
                 for res in t_data.get("Results", []):
                     for v in res.get("Vulnerabilities", []):
@@ -266,85 +332,38 @@ def generate_dashboard(raw_dir, output_html):
         data["metrics"]["total_critical_cves"] += crit_count
         data["metrics"]["total_high_cves"] += high_count
 
-        # Docker Scout cves
-        scout_crit = 0
-        scout_high = 0
-        scout_path = os.path.join(raw_dir, f"docker_scout_{base_name}_cves.json")
-        scout_data = load_json(scout_path)
-        if scout_data:
-            raw_files_embedded[f"docker_scout_{base_name}_cves.json"] = scout_data
-            # Let's count scout critical & high from SARIF
-            rules_map = {}
-            for run in scout_data.get("runs", []):
-                driver = run.get("tool", {}).get("driver", {})
-                for rule in driver.get("rules", []):
-                    rule_id = rule.get("id")
-                    if rule_id:
-                        rules_map[rule_id] = rule
-
-                for res in run.get("results", []):
-                    rule_id = res.get("ruleId")
-                    rule = rules_map.get(rule_id, {}) if rule_id else {}
-
-                    severity = None
-                    tags = rule.get("properties", {}).get("tags", [])
-                    for t in tags:
-                        if "severity:" in t.lower():
-                            parts = t.split(":")
-                            if len(parts) > 1:
-                                severity = parts[1].strip().upper()
-                                break
-
-                    if not severity:
-                        severity = res.get("properties", {}).get("cvssv3_severity")
-                    if not severity:
-                        severity = rule.get("properties", {}).get("cvssv3_severity")
-                    if not severity:
-                        cvss = res.get("properties", {}).get(
-                            "cvssv3_score"
-                        ) or rule.get("properties", {}).get("cvssv3_score")
-                        if cvss:
-                            try:
-                                score = float(cvss)
-                                if score >= 9.0:
-                                    severity = "CRITICAL"
-                                elif score >= 7.0:
-                                    severity = "HIGH"
-                            except:
-                                pass
-                    if not severity:
-                        level = res.get("level", "warning").lower()
-                        if level == "error":
-                            severity = "HIGH"
-
-                    if severity:
-                        if "CRIT" in severity.upper():
-                            scout_crit += 1
-                        elif "HIGH" in severity.upper():
-                            scout_high += 1
+        # Docker Scout cves (shared SARIF parser)
+        scout_path = _find_img_file("docker_scout", img_entry, "_cves.json")
+        scout_counts = (
+            parse_sarif_docker_scout(scout_path) if scout_path else {"C": 0, "H": 0}
+        )
+        scout_crit = scout_counts["C"]
+        scout_high = scout_counts["H"]
+        if scout_path:
+            scout_data = load_json(scout_path)
+            if scout_data:
+                raw_files_embedded[os.path.basename(scout_path)] = scout_data
 
         # Check actual generated SBOM file path and pattern
-        sbom_path = os.path.join(raw_dir, f"sbom_{base_name}.spdx.json")
-        has_sbom = os.path.exists(sbom_path)
+        sbom_path = _find_img_file("sbom", img_entry, ".spdx.json")
+        has_sbom = sbom_path is not None and os.path.exists(sbom_path)
         if has_sbom:
             data["metrics"]["sbom_images"] += 1
-            # Embed a tiny metadata descriptor instead of the 20MB raw JSON tree to optimize weight
-            raw_files_embedded[f"sbom_{base_name}.spdx.json"] = {
+            raw_files_embedded[os.path.basename(sbom_path)] = {
                 "status": "SBOM manifest generated successfully.",
                 "size_bytes": os.path.getsize(sbom_path),
                 "format": "SPDX JSON",
             }
 
         # Check actual generated Cosign file path and verification text
-        cosign_path = os.path.join(raw_dir, f"cosign_{base_name}.txt")
+        cosign_path = _find_img_file("cosign", img_entry, ".txt")
         has_cosign = False
-        cosign_content = ""
-        if os.path.exists(cosign_path):
+        if cosign_path and os.path.exists(cosign_path):
             cosign_content = load_text(cosign_path)
-            if "Verification for" in cosign_content and "Error" not in cosign_content:
+            if is_cosign_verified(cosign_content):
                 has_cosign = True
                 data["metrics"]["signed_images"] += 1
-            raw_files_embedded[f"cosign_{base_name}.txt"] = cosign_content
+            raw_files_embedded[os.path.basename(cosign_path)] = cosign_content
 
         data["containers"].append(
             {
@@ -361,26 +380,6 @@ def generate_dashboard(raw_dir, output_html):
 
     # Sort containers by critical/high vulnerabilities
     data["containers"].sort(key=lambda x: (x["critical"], x["high"]), reverse=True)
-
-    # Compute dynamic cryptographic fingerprint for report integrity using raw directory files
-    def generate_report_fingerprint(r_dir):
-        try:
-            import hashlib
-            import glob
-
-            files = sorted(glob.glob(os.path.join(r_dir, "*")))
-            hasher = hashlib.sha256()
-            for fpath in files:
-                if (
-                    os.path.isfile(fpath)
-                    and not fpath.endswith("report.html")
-                    and not fpath.endswith("report.pdf")
-                ):
-                    with open(fpath, "rb") as f:
-                        hasher.update(f.read())
-            return hasher.hexdigest()
-        except Exception:
-            return "N/A"
 
     genuity_fingerprint = generate_report_fingerprint(raw_dir)
 
@@ -408,55 +407,13 @@ def generate_dashboard(raw_dir, output_html):
     # 1. Domain D: Secrets
     gitleaks_status = get_status_info("gitleaks.json")
     gitleaks_findings_path = os.path.join(raw_dir, "gitleaks_findings.json")
-    if os.path.exists(gitleaks_findings_path):
+    if gitleaks_status != "Skipped" and os.path.exists(gitleaks_findings_path):
         try:
             with open(gitleaks_findings_path, "r") as f:
                 findings = json.load(f)
-                seen = set()
-                active_leaks = 0
-                binary_or_report_exts = (
-                    ".png",
-                    ".jpg",
-                    ".jpeg",
-                    ".gif",
-                    ".pdf",
-                    ".zip",
-                    ".tar",
-                    ".gz",
-                    ".bam",
-                    ".sam",
-                    ".bai",
-                    ".fastq",
-                    ".fq",
-                    ".vcf",
-                    ".qmd",
-                    ".html",
-                    ".css",
-                    ".svg",
-                    ".webp",
-                    ".lock",
-                )
-                for r in findings:
-                    filepath = r.get("File", "")
-                    if (
-                        filepath.lower().endswith(binary_or_report_exts)
-                        or "reports/" in filepath
-                        or "report-check/" in filepath
-                        or ".git/" in filepath
-                        or "docs/" in filepath
-                        or "site/" in filepath
-                        or "containers/docker/" in filepath
-                    ):
-                        continue
-                    key = (filepath, r.get("StartLine", ""), r.get("RuleID", ""))
-                    if key not in seen:
-                        seen.add(key)
-                        active_leaks += 1
-                if active_leaks > 0:
-                    gitleaks_status = "Failed"
-                else:
-                    gitleaks_status = "Passed"
-        except:
+                active_leaks = len(filter_gitleaks_findings(findings))
+                gitleaks_status = "Failed" if active_leaks > 0 else "Passed"
+        except Exception:
             pass
 
     # 2. Domain B: Reproducibility
@@ -501,59 +458,109 @@ def generate_dashboard(raw_dir, output_html):
             pass
 
     r_json_path = os.path.join(raw_dir, "r_audit.json")
+    has_r_manifest = None
     if os.path.exists(r_json_path):
         try:
             with open(r_json_path, "r") as f:
                 r_data = json.load(f)
+                if "has_r_manifest" in r_data:
+                    has_r_manifest = bool(r_data.get("has_r_manifest"))
                 if r_data.get("status") == "skipped":
                     lintr_status = oyster_status = riskmetric_status = "Skipped"
-        except:
+        except Exception:
             pass
 
-    has_r_manifest = os.path.exists("/target/renv.lock") or os.path.exists(
-        "/target/DESCRIPTION"
-    )
+    if has_r_manifest is None:
+        has_r_manifest = (
+            os.path.exists(os.path.join(pipeline_path, "renv.lock"))
+            or os.path.exists(os.path.join(pipeline_path, "DESCRIPTION"))
+            or os.path.exists("/target/renv.lock")
+            or os.path.exists("/target/DESCRIPTION")
+        )
     if not has_r_manifest and lintr_status not in ["Skipped", "Not Run"]:
         oyster_status = "Skipped"
         riskmetric_status = "Skipped"
 
     # 4. Domain A: Container / Supply Chain
-    trivy_status = "Not Run"
-    scout_status = "Not Run"
-    syft_status = "Not Run"
-    cosign_status = "Not Run"
-    snyk_status = "Not Run"
-    grype_status = "Not Run"
+    trivy_summary_status = get_status_info("trivy.json")
+    snyk_summary_status = get_status_info("snyk.json")
+    scout_summary_status = get_status_info("docker_scout.json")
+    syft_grype_summary_status = get_status_info("syft_grype.json")
+    cosign_summary_status = get_status_info("cosign.json")
+
+    trivy_status = (
+        trivy_summary_status
+        if trivy_summary_status in ("Skipped", "Failed")
+        else "Not Run"
+    )
+    scout_status = (
+        scout_summary_status
+        if scout_summary_status in ("Skipped", "Failed")
+        else "Not Run"
+    )
+    syft_status = (
+        syft_grype_summary_status
+        if syft_grype_summary_status in ("Skipped", "Failed")
+        else "Not Run"
+    )
+    grype_status = (
+        syft_grype_summary_status
+        if syft_grype_summary_status in ("Skipped", "Failed")
+        else "Not Run"
+    )
+    snyk_status = (
+        snyk_summary_status
+        if snyk_summary_status in ("Skipped", "Failed")
+        else "Not Run"
+    )
+    cosign_status = (
+        cosign_summary_status
+        if cosign_summary_status in ("Skipped", "Failed")
+        else "Not Run"
+    )
+
+    cosign_summary_data = load_json(os.path.join(raw_dir, "cosign.json"))
+    cosign_has_unsigned = (
+        isinstance(cosign_summary_data, dict)
+        and int(cosign_summary_data.get("unsigned", 0) or 0) > 0
+    )
+    if cosign_has_unsigned:
+        cosign_status = "Failed"
 
     if data["containers"]:
-        trivy_status = (
-            "Failed" if any(c["critical"] > 0 for c in data["containers"]) else "Passed"
-        )
-        scout_status = (
-            "Failed"
-            if any(c["scout_critical"] > 0 for c in data["containers"])
-            else "Passed"
-        )
-        syft_status = (
-            "Passed" if all(c["sbom"] for c in data["containers"]) else "Failed"
-        )
-        cosign_status = (
-            "Passed" if all(c["signed"] for c in data["containers"]) else "Failed"
-        )
+        if trivy_status not in ("Skipped", "Failed") and glob.glob(
+            os.path.join(raw_dir, "trivy_*.json")
+        ):
+            trivy_status = (
+                "Failed"
+                if any(c["critical"] > 0 for c in data["containers"])
+                else "Passed"
+            )
+        if scout_status not in ("Skipped", "Failed") and glob.glob(
+            os.path.join(raw_dir, "docker_scout_*_cves.json")
+        ):
+            scout_status = (
+                "Failed"
+                if any(c["scout_critical"] > 0 for c in data["containers"])
+                else "Passed"
+            )
+        if syft_status not in ("Skipped", "Failed") and glob.glob(
+            os.path.join(raw_dir, "sbom_*.spdx.json")
+        ):
+            syft_status = (
+                "Passed" if all(c["sbom"] for c in data["containers"]) else "Failed"
+            )
+        if cosign_status not in ("Skipped", "Failed") and glob.glob(
+            os.path.join(raw_dir, "cosign_*.txt")
+        ):
+            cosign_status = (
+                "Passed" if all(c["signed"] for c in data["containers"]) else "Failed"
+            )
 
-        # Snyk Check
-        snyk_status = "Passed"
-        snyk_json_path = os.path.join(raw_dir, "snyk.json")
-        if os.path.exists(snyk_json_path):
-            s_data = load_json(snyk_json_path)
-            if s_data and s_data.get("status") == "skipped":
-                snyk_status = "Skipped"
-        if snyk_status != "Skipped":
-            snyk_failed = False
+        if snyk_status not in ("Skipped", "Failed"):
             snyk_files = glob.glob(os.path.join(raw_dir, "snyk_*.json"))
-            if not snyk_files:
-                snyk_status = "Not Run"
-            else:
+            if snyk_files:
+                snyk_failed = False
                 for sf in snyk_files:
                     s_data = load_json(sf)
                     if s_data:
@@ -567,19 +574,10 @@ def generate_dashboard(raw_dir, output_html):
                                 snyk_failed = True
                 snyk_status = "Failed" if snyk_failed else "Passed"
 
-        # Grype Check
-        grype_status = "Passed"
-        syft_grype_json = os.path.join(raw_dir, "syft_grype.json")
-        if os.path.exists(syft_grype_json):
-            sg_data = load_json(syft_grype_json)
-            if sg_data and sg_data.get("status") == "skipped":
-                grype_status = "Skipped"
-        if grype_status != "Skipped":
-            grype_failed = False
+        if grype_status not in ("Skipped", "Failed"):
             grype_files = glob.glob(os.path.join(raw_dir, "grype_*.json"))
-            if not grype_files:
-                grype_status = "Not Run"
-            else:
+            if grype_files:
+                grype_failed = False
                 for gf in grype_files:
                     g_data = load_json(gf)
                     if g_data:
@@ -620,130 +618,43 @@ def generate_dashboard(raw_dir, output_html):
         "D": [("Gitleaks", gitleaks_status)],
     }
 
-    failed_per_domain = {
-        dom: [name for name, stat in domain_tools[dom] if stat == "Failed"]
-        for dom in ["A", "B", "C", "D"]
-    }
-    total_failed_tools = sum(len(fails) for fails in failed_per_domain.values())
-    failed_domains_count = sum(
-        1 for fails in failed_per_domain.values() if len(fails) > 0
+    compliance = evaluate_clinical_compliance(domain_tools)
+    failed_per_domain = compliance["failed_per_domain"]
+    skipped_tools_list = compliance["skipped_tools"]
+    warned_tools_list = compliance["warned_tools"]
+    bypass_override_reasons = compliance["bypass_override_reasons"]
+
+    overall_clinical = compliance["short_level"]
+    overall_clinical_emoji = compliance["emoji"]
+    overall_clinical_badge = compliance["level"]
+    overall_clinical_impact = compliance["impact"]
+
+    def _status_class(stat):
+        if stat == "Passed":
+            return "text-emerald-600"
+        if stat == "Failed":
+            return "text-rose-600"
+        if stat == "Warning":
+            return "text-amber-600"
+        return "text-slate-500"
+
+    def _aggregate_status(statuses):
+        if "Failed" in statuses:
+            return "Failed"
+        if "Warning" in statuses:
+            return "Warning"
+        if "Passed" in statuses:
+            return "Passed"
+        if "Skipped" in statuses:
+            return "Skipped"
+        return "Not Run"
+
+    r_audit_agg_status = _aggregate_status(
+        [lintr_status, oyster_status, riskmetric_status]
     )
-    skipped_tools_list = [
-        name
-        for dom in ["A", "B", "C", "D"]
-        for name, stat in domain_tools[dom]
-        if stat == "Skipped"
-    ]
-    warned_tools_list = [
-        name
-        for dom in ["A", "B", "C", "D"]
-        for name, stat in domain_tools[dom]
-        if stat == "Warning"
-    ]
-
-    # Consensus grading logic
-    if total_failed_tools > 2 and failed_domains_count >= 2:
-        overall_clinical = "FAILED"
-        overall_clinical_emoji = "🔴"
-        overall_clinical_class = "bad"
-        overall_clinical_badge = "FAILED / BLOCKED"
-        overall_clinical_impact = "Immediate Pipeline Suspension. Disallowed for patient diagnostics under CAP/CLIA validation rules."
-    elif (total_failed_tools > 1 and failed_domains_count > 1) or any(
-        len(fails) >= 2 for fails in failed_per_domain.values()
-    ):
-        overall_clinical = "WARNING"
-        overall_clinical_emoji = "🟠"
-        overall_clinical_class = "warn"
-        overall_clinical_badge = "WARNING"
-        overall_clinical_impact = "Systemic Quality Risks. Requires urgent Laboratory Director review and remediation before re-validation."
-    elif total_failed_tools == 1:
-        overall_clinical = "CONDITIONAL"
-        overall_clinical_emoji = "🟡"
-        overall_clinical_class = "warn"
-        overall_clinical_badge = "APPROVED WITH LIMITATIONS"
-        overall_clinical_impact = "Conditional Clinical Use Allowed. Requires a documented 30-day CAPA plan for the isolated failure."
-    else:
-        overall_clinical = "VERIFIED"
-        overall_clinical_emoji = "🟢"
-        overall_clinical_class = "good"
-        overall_clinical_badge = "APPROVED"
-        overall_clinical_impact = "Full Clinical Certification. The pipeline satisfies core validation gates and is certified for patient diagnostics."
-
-    # Check for Domain Incompletion (if all tools in any domain are skipped or not run)
-    domain_unverified = False
-    for dom, tools in domain_tools.items():
-        active_count = sum(
-            1 for name, stat in tools if stat in ["Passed", "Failed", "Warning"]
-        )
-        if active_count == 0:
-            domain_unverified = True
-
-    # --- SCIENTIFIC COMPLIANCE BYPASS OVERRIDES ---
-    skipped_per_domain = {
-        dom: sum(1 for name, stat in domain_tools[dom] if stat == "Skipped")
-        for dom in ["A", "B", "C", "D"]
-    }
-    total_skipped_tools = len(skipped_tools_list)
-
-    bypass_override_failed = False
-    bypass_override_limitations = False
-    bypass_override_warning = False
-    bypass_override_reasons = []
-
-    # 1. Zero-Bypass Pillar: Secrets Auditing (Domain D)
-    if skipped_per_domain["D"] > 0:
-        bypass_override_failed = True
-        bypass_override_reasons.append(
-            "HIPAA compliance breach: Secrets and Credentials scanning (Gitleaks) bypassed."
-        )
-
-    # 2. Domain B Reproducibility Bypass Limit (Max 1 skip allowed)
-    if skipped_per_domain["B"] > 1:
-        bypass_override_limitations = True
-        bypass_override_reasons.append(
-            f"Reproducibility validation severely restricted ({skipped_per_domain['B']} skipped in Domain B)."
-        )
-
-    # 3. Domain A Supply Chain Bypass Limit (Max 2 skips allowed)
-    if skipped_per_domain["A"] > 2:
-        bypass_override_limitations = True
-        bypass_override_reasons.append(
-            f"Supply Chain validation severely restricted ({skipped_per_domain['A']} skipped in Domain A)."
-        )
-
-    # 4. Domain C Code SAST Bypass Limit (Max 2 skips allowed)
-    if skipped_per_domain["C"] > 2:
-        bypass_override_limitations = True
-        bypass_override_reasons.append(
-            f"Static code integrity checks severely restricted ({skipped_per_domain['C']} skipped in Domain C)."
-        )
-
-    # 5. Entire Domain Unverified (Domain Completeness - 100% skipped in any domain)
-    if domain_unverified:
-        bypass_override_failed = True
-        bypass_override_reasons.append(
-            "Complete verification blank: One or more clinical domains have zero active checkers (100% skipped)."
-        )
-
-    # Apply Overrides (Capping at lower levels)
-    if bypass_override_failed:
-        overall_clinical = "FAILED"
-        overall_clinical_emoji = "🔴"
-        overall_clinical_class = "bad"
-        overall_clinical_badge = "FAILED / BLOCKED"
-        overall_clinical_impact = "Immediate Pipeline Suspension. Disallowed for patient diagnostics under CAP/CLIA guidelines due to complete domain bypasses."
-    elif bypass_override_warning and overall_clinical in ["VERIFIED", "CONDITIONAL"]:
-        overall_clinical = "WARNING"
-        overall_clinical_emoji = "🟠"
-        overall_clinical_class = "warn"
-        overall_clinical_badge = "WARNING"
-        overall_clinical_impact = "Systemic Verification Gaps. Bypassing critical controls prevents safe clinical approval."
-    elif bypass_override_limitations and overall_clinical == "VERIFIED":
-        overall_clinical = "CONDITIONAL"
-        overall_clinical_emoji = "🟡"
-        overall_clinical_class = "warn"
-        overall_clinical_badge = "APPROVED WITH LIMITATIONS"
-        overall_clinical_impact = "Conditional Clinical Use Allowed. Restricting quality gates (e.g. domain bypasses) limits clinical accreditation."
+    python_audit_agg_status = _aggregate_status(
+        [bandit_status, flake8_status, black_status]
+    )
 
     # Backwards compatible status variables
     supply_chain = "STRONG" if cosign_status == "Passed" else "PARTIAL"
@@ -820,8 +731,7 @@ def generate_dashboard(raw_dir, output_html):
     if html_caveat_items:
         caveats_html = '<div class="text-xs text-slate-300 bg-slate-950/45 p-4 rounded-xl border border-slate-700/40 space-y-1"><div class="font-extrabold text-[10px] text-slate-400 uppercase tracking-widest mb-1.5">Actionable Audit Caveats & Deficiencies:</div>'
         for item in html_caveat_items:
-            # Escape single quotes safely inside double quoted HTML blocks
-            esc_item = item.replace("'", "\\'")
+            esc_item = _esc(item)
             caveats_html += f'<div class="flex items-start gap-2 text-slate-300 leading-normal"><span class="text-amber-500">•</span> <span>{esc_item}</span></div>'
         caveats_html += "</div>"
 
@@ -843,7 +753,7 @@ def generate_dashboard(raw_dir, output_html):
     # Build Container Rows
     container_rows = ""
     for c in data["containers"]:
-        cve_list = "<br>".join([f"• {cve}" for cve in c["top_cves"]])
+        cve_list = "<br>".join([f"• {_esc(cve)}" for cve in c["top_cves"]])
         if not cve_list and c["critical"] == 0 and c["high"] == 0:
             cve_list = "<span class='text-slate-400 italic'>Clean</span>"
         elif not cve_list:
@@ -853,7 +763,7 @@ def generate_dashboard(raw_dir, output_html):
 
         container_rows += f"""
         <tr class="border-b border-slate-100 hover:bg-slate-50 transition-colors">
-            <td class="py-2.5 px-3 font-mono text-[11px] text-slate-800 break-all max-w-[240px]">{c['name']}</td>
+            <td class="py-2.5 px-3 font-mono text-[11px] text-slate-800 break-all max-w-[240px]">{_esc(c['name'])}</td>
             <td class="py-2.5 px-3 text-center font-bold">{severity_badge(c['critical'], "CRITICAL")} / {severity_badge(c['high'], "HIGH")}</td>
             <td class="py-2.5 px-3 text-center font-bold">{severity_badge(c['scout_critical'], "CRITICAL")} / {severity_badge(c['scout_high'], "HIGH")}</td>
             <td class="py-2.5 px-3 text-center">{status_badge(c['sbom'], "Generated", "Missing")}</td>
@@ -868,9 +778,9 @@ def generate_dashboard(raw_dir, output_html):
         for s in data["secrets"]:
             secret_rows += f"""
             <tr class="border-b border-rose-100 bg-rose-50/20">
-                <td class="py-2.5 px-3 font-mono text-[11px] text-rose-800 break-all max-w-[240px]">{s['file']}</td>
-                <td class="py-2.5 px-3 text-center font-mono text-[11px] text-slate-600">{s['line']}</td>
-                <td class="py-2.5 px-3 text-xs text-slate-800">{s['rule']}</td>
+                <td class="py-2.5 px-3 font-mono text-[11px] text-rose-800 break-all max-w-[240px]">{_esc(s['file'])}</td>
+                <td class="py-2.5 px-3 text-center font-mono text-[11px] text-slate-600">{_esc(s['line'])}</td>
+                <td class="py-2.5 px-3 text-xs text-slate-800">{_esc(s['rule'])}</td>
             </tr>
             """
     else:
@@ -882,13 +792,20 @@ def generate_dashboard(raw_dir, output_html):
         for s in data["sast"]:
             sast_rows += f"""
             <tr class="border-b border-amber-100 bg-amber-50/20">
-                <td class="py-2.5 px-3 font-bold text-[10px] text-slate-700">{s['tool']}</td>
-                <td class="py-2.5 px-3 font-mono text-[11px] text-slate-600 break-all max-w-[240px]">{s['file']}:{s['line']}</td>
-                <td class="py-2.5 px-3 text-xs text-slate-800">{s['description']}</td>
+                <td class="py-2.5 px-3 font-bold text-[10px] text-slate-700">{_esc(s['tool'])}</td>
+                <td class="py-2.5 px-3 font-mono text-[11px] text-slate-600 break-all max-w-[240px]">{_esc(s['file'])}:{_esc(s['line'])}</td>
+                <td class="py-2.5 px-3 text-xs text-slate-800">{_esc(s['description'])}</td>
             </tr>
             """
     else:
         sast_rows = """<tr><td colspan="3" class="py-8 text-center text-slate-400 italic">No static analysis anti-patterns found in Python, R, or Nextflow source.</td></tr>"""
+
+    safe_raw_json = (
+        json.dumps(raw_files_embedded)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -896,8 +813,173 @@ def generate_dashboard(raw_dir, output_html):
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>quindecagon | Clinical Security Cockpit</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
+        /* Self-contained offline utility styles (replaces external Tailwind CDN) */
+        *, *::before, *::after {{ box-sizing: border-box; }}
+        html, body {{ margin: 0; padding: 0; }}
+        .h-screen {{ height: 100vh; }}
+        .w-screen {{ width: 100vw; }}
+        .w-full {{ width: 100%; }}
+        .w-3\\.5 {{ width: 0.875rem; }} .h-3\\.5 {{ height: 0.875rem; }}
+        .w-32 {{ width: 8rem; }} .h-32 {{ height: 8rem; }}
+        .w-60 {{ width: 15rem; }} .h-60 {{ height: 15rem; }}
+        .max-w-\\[240px\\] {{ max-width: 240px; }}
+        .min-h-0 {{ min-height: 0; }}
+        .min-h-\\[220px\\] {{ min-height: 220px; }}
+        .flex {{ display: flex; }}
+        .flex-col {{ flex-direction: column; }}
+        .flex-1 {{ flex: 1 1 0%; }}
+        .flex-shrink-0 {{ flex-shrink: 0; }}
+        .grid {{ display: grid; }}
+        .grid-cols-2 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+        .grid-cols-3 {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+        .items-start {{ align-items: flex-start; }}
+        .items-center {{ align-items: center; }}
+        .justify-between {{ justify-content: space-between; }}
+        .gap-2 {{ gap: 0.5rem; }} .gap-3 {{ gap: 0.75rem; }} .gap-4 {{ gap: 1rem; }}
+        .space-y-1 > * + * {{ margin-top: 0.25rem; }}
+        .space-y-2\\.5 > * + * {{ margin-top: 0.625rem; }}
+        .space-y-4 > * + * {{ margin-top: 1rem; }}
+        .space-y-6 > * + * {{ margin-top: 1.5rem; }}
+        .relative {{ position: relative; }}
+        .absolute {{ position: absolute; }}
+        .sticky {{ position: sticky; }}
+        .inset-0 {{ inset: 0; }}
+        .top-0 {{ top: 0; }} .right-0 {{ right: 0; }}
+        .z-10 {{ z-index: 10; }}
+        .hidden {{ display: none !important; }}
+        .block {{ display: block; }}
+        .overflow-hidden {{ overflow: hidden; }}
+        .overflow-auto {{ overflow: auto; }}
+        .overflow-y-auto {{ overflow-y: auto; }}
+        .overflow-x-auto {{ overflow-x: auto; }}
+        .p-1 {{ padding: 0.25rem; }} .p-2\\.5 {{ padding: 0.625rem; }}
+        .p-3 {{ padding: 0.75rem; }} .p-4 {{ padding: 1rem; }}
+        .p-5 {{ padding: 1.25rem; }} .p-6 {{ padding: 1.5rem; }}
+        .px-1\\.5 {{ padding-left: 0.375rem; padding-right: 0.375rem; }}
+        .px-2 {{ padding-left: 0.5rem; padding-right: 0.5rem; }}
+        .px-3 {{ padding-left: 0.75rem; padding-right: 0.75rem; }}
+        .px-4 {{ padding-left: 1rem; padding-right: 1rem; }}
+        .px-6 {{ padding-left: 1.5rem; padding-right: 1.5rem; }}
+        .py-0\\.5 {{ padding-top: 0.125rem; padding-bottom: 0.125rem; }}
+        .py-1 {{ padding-top: 0.25rem; padding-bottom: 0.25rem; }}
+        .py-1\\.5 {{ padding-top: 0.375rem; padding-bottom: 0.375rem; }}
+        .py-2 {{ padding-top: 0.5rem; padding-bottom: 0.5rem; }}
+        .py-2\\.5 {{ padding-top: 0.625rem; padding-bottom: 0.625rem; }}
+        .py-3 {{ padding-top: 0.75rem; padding-bottom: 0.75rem; }}
+        .py-4 {{ padding-top: 1rem; padding-bottom: 1rem; }}
+        .py-8 {{ padding-top: 2rem; padding-bottom: 2rem; }}
+        .pr-1 {{ padding-right: 0.25rem; }} .pb-1 {{ padding-bottom: 0.25rem; }}
+        .pt-2\\.5 {{ padding-top: 0.625rem; }}
+        .mt-0\\.5 {{ margin-top: 0.125rem; }} .mt-1 {{ margin-top: 0.25rem; }}
+        .mb-1 {{ margin-bottom: 0.25rem; }} .mb-1\\.5 {{ margin-bottom: 0.375rem; }}
+        .mb-2 {{ margin-bottom: 0.5rem; }} .mb-3 {{ margin-bottom: 0.75rem; }}
+        .mr-2 {{ margin-right: 0.5rem; }}
+        .text-left {{ text-align: left; }} .text-center {{ text-align: center; }}
+        .text-\\[9px\\] {{ font-size: 9px; }} .text-\\[10px\\] {{ font-size: 10px; }}
+        .text-\\[11px\\] {{ font-size: 11px; }} .text-xs {{ font-size: 0.75rem; line-height: 1rem; }}
+        .text-lg {{ font-size: 1.125rem; line-height: 1.75rem; }}
+        .text-xl {{ font-size: 1.25rem; line-height: 1.75rem; }}
+        .text-2xl {{ font-size: 1.5rem; line-height: 2rem; }}
+        .text-3xl {{ font-size: 1.875rem; line-height: 2.25rem; }}
+        .font-mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }}
+        .font-medium {{ font-weight: 500; }} .font-semibold {{ font-weight: 600; }}
+        .font-bold {{ font-weight: 700; }} .font-extrabold {{ font-weight: 800; }}
+        .font-black {{ font-weight: 900; }}
+        .uppercase {{ text-transform: uppercase; }} .italic {{ font-style: italic; }}
+        .tracking-tight {{ letter-spacing: -0.025em; }}
+        .tracking-wide {{ letter-spacing: 0.025em; }}
+        .tracking-wider {{ letter-spacing: 0.05em; }}
+        .tracking-widest {{ letter-spacing: 0.1em; }}
+        .leading-none {{ line-height: 1; }} .leading-tight {{ line-height: 1.25; }}
+        .leading-snug {{ line-height: 1.375; }} .leading-normal {{ line-height: 1.5; }}
+        .leading-relaxed {{ line-height: 1.625; }}
+        .break-all {{ word-break: break-all; }}
+        .whitespace-pre {{ white-space: pre; }}
+        .select-all {{ user-select: all; }} .select-text {{ user-select: text; }}
+        .border-collapse {{ border-collapse: collapse; }}
+        .border {{ border: 1px solid #e2e8f0; }}
+        .border-b {{ border-bottom: 1px solid #e2e8f0; }}
+        .border-t {{ border-top: 1px solid #e2e8f0; }}
+        .border-l-4 {{ border-left-width: 4px; border-left-style: solid; }}
+        .border-l-blue-500 {{ border-left-color: #3b82f6; }}
+        .border-l-emerald-500 {{ border-left-color: #10b981; }}
+        .border-l-amber-500 {{ border-left-color: #f59e0b; }}
+        .border-l-rose-500 {{ border-left-color: #f43f5e; }}
+        .rounded {{ border-radius: 0.25rem; }} .rounded-md {{ border-radius: 0.375rem; }}
+        .rounded-lg {{ border-radius: 0.5rem; }} .rounded-xl {{ border-radius: 0.75rem; }}
+        .rounded-2xl {{ border-radius: 1rem; }} .rounded-full {{ border-radius: 9999px; }}
+        .shadow-sm {{ box-shadow: 0 1px 2px rgba(15,23,42,0.05); }}
+        .shadow-md {{ box-shadow: 0 4px 12px rgba(15,23,42,0.12); }}
+        .shadow-lg {{ box-shadow: 0 10px 25px rgba(15,23,42,0.15); }}
+        .bg-white {{ background-color: #ffffff; }}
+        .bg-slate-50 {{ background-color: #f8fafc; }}
+        .bg-slate-50\\/50 {{ background-color: rgba(248,250,252,0.5); }}
+        .bg-slate-100 {{ background-color: #f1f5f9; }}
+        .bg-slate-800 {{ background-color: #1e293b; }}
+        .bg-slate-900 {{ background-color: #0f172a; }}
+        .bg-slate-950 {{ background-color: #020617; }}
+        .bg-slate-800\\/40 {{ background-color: rgba(30,41,59,0.4); }}
+        .bg-slate-900\\/35 {{ background-color: rgba(15,23,42,0.35); }}
+        .bg-slate-900\\/40 {{ background-color: rgba(15,23,42,0.4); }}
+        .bg-slate-950\\/45 {{ background-color: rgba(2,6,23,0.45); }}
+        .bg-blue-500 {{ background-color: #3b82f6; }}
+        .bg-blue-500\\/10 {{ background-color: rgba(59,130,246,0.1); }}
+        .bg-blue-950\\/40 {{ background-color: rgba(23,37,84,0.4); }}
+        .bg-emerald-100 {{ background-color: #d1fae5; }}
+        .bg-emerald-400 {{ background-color: #34d399; }}
+        .bg-amber-50 {{ background-color: #fffbeb; }}
+        .bg-amber-50\\/20 {{ background-color: rgba(255,251,235,0.2); }}
+        .bg-rose-50\\/20 {{ background-color: rgba(255,241,242,0.2); }}
+        .bg-rose-100 {{ background-color: #ffe4e6; }}
+        .text-white {{ color: #ffffff; }}
+        .text-slate-100 {{ color: #f1f5f9; }} .text-slate-200 {{ color: #e2e8f0; }}
+        .text-slate-300 {{ color: #cbd5e1; }} .text-slate-400 {{ color: #94a3b8; }}
+        .text-slate-500 {{ color: #64748b; }} .text-slate-600 {{ color: #475569; }}
+        .text-slate-700 {{ color: #334155; }} .text-slate-800 {{ color: #1e293b; }}
+        .text-blue-200 {{ color: #bfdbfe; }} .text-blue-300 {{ color: #93c5fd; }}
+        .text-blue-600 {{ color: #2563eb; }} .text-indigo-600 {{ color: #4f46e5; }}
+        .text-emerald-300 {{ color: #6ee7b7; }} .text-emerald-400 {{ color: #34d399; }}
+        .text-emerald-600 {{ color: #059669; }} .text-emerald-800 {{ color: #065f46; }}
+        .text-amber-500 {{ color: #f59e0b; }} .text-amber-600 {{ color: #d97706; }}
+        .text-amber-800 {{ color: #92400e; }}
+        .text-rose-600 {{ color: #e11d48; }} .text-rose-800 {{ color: #9f1239; }}
+        .border-slate-100 {{ border-color: #f1f5f9; }}
+        .border-slate-200 {{ border-color: #e2e8f0; }}
+        .border-slate-200\\/50 {{ border-color: rgba(226,232,240,0.5); }}
+        .border-slate-700 {{ border-color: #334155; }}
+        .border-slate-700\\/30 {{ border-color: rgba(51,65,85,0.3); }}
+        .border-slate-700\\/40 {{ border-color: rgba(51,65,85,0.4); }}
+        .border-slate-700\\/50 {{ border-color: rgba(51,65,85,0.5); }}
+        .border-slate-700\\/60 {{ border-color: rgba(51,65,85,0.6); }}
+        .border-slate-800 {{ border-color: #1e293b; }}
+        .border-white\\/10 {{ border-color: rgba(255,255,255,0.1); }}
+        .border-blue-400\\/20 {{ border-color: rgba(96,165,250,0.2); }}
+        .border-emerald-200 {{ border-color: #a7f3d0; }}
+        .border-amber-100 {{ border-color: #fef3c7; }}
+        .border-amber-200 {{ border-color: #fde68a; }}
+        .border-rose-100 {{ border-color: #ffe4e6; }}
+        .border-rose-200 {{ border-color: #fecdd3; }}
+        .divide-y > * + * {{ border-top: 1px solid #f1f5f9; }}
+        button {{ cursor: pointer; font-family: inherit; border: 1px solid transparent; background: transparent; }}
+        a {{ text-decoration: none; color: inherit; }}
+        .hover\\:bg-slate-50:hover {{ background-color: #f8fafc; }}
+        .hover\\:bg-slate-700:hover {{ background-color: #334155; }}
+        .hover\\:bg-slate-900\\/60:hover {{ background-color: rgba(15,23,42,0.6); }}
+        .hover\\:underline:hover {{ text-decoration: underline; }}
+        .opacity-15 {{ opacity: 0.15; }} .opacity-20 {{ opacity: 0.2; }}
+        .animate-pulse {{ animation: qpulse 2s cubic-bezier(0.4,0,0.6,1) infinite; }}
+        @keyframes qpulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.5; }} }}
+        @media (min-width: 768px) {{
+            .md\\:p-6 {{ padding: 1.5rem; }}
+            .md\\:flex-row {{ flex-direction: row; }}
+            .md\\:items-center {{ align-items: center; }}
+        }}
+        @media (min-width: 1024px) {{
+            .lg\\:flex-row {{ flex-direction: row; }}
+            .lg\\:w-1\\/3 {{ width: 33.333333%; }}
+            .lg\\:w-2\\/3 {{ width: 66.666667%; }}
+        }}
         :root {{
             --bg-color: #f8fafc;
             --text-color: #0f172a;
@@ -1072,8 +1154,8 @@ def generate_dashboard(raw_dir, output_html):
         <div class="flex items-center gap-4 relative z-10">
             <div class="w-3.5 h-3.5 rounded-full bg-emerald-400 animate-pulse"></div>
             <div>
-                <h1 class="text-2xl font-black tracking-tight">quindecagon <span class="text-blue-300 font-medium">| {data['pipeline_name']}</span></h1>
-                <p class="text-xs text-blue-200">Interactive Unified Laboratory Diagnostics & Code Security Control Portal | v0.4.0 | Path: <code class="bg-blue-950/40 px-1.5 py-0.5 rounded text-[10px] text-emerald-300 border border-blue-400/20">{data['pipeline_path']}</code></p>
+                <h1 class="text-2xl font-black tracking-tight">quindecagon <span class="text-blue-300 font-medium">| {esc_pipeline_name}</span></h1>
+                <p class="text-xs text-blue-200">Interactive Unified Laboratory Diagnostics & Code Security Control Portal | {version_label} | Path: <code class="bg-blue-950/40 px-1.5 py-0.5 rounded text-[10px] text-emerald-300 border border-blue-400/20">{esc_pipeline_path}</code></p>
             </div>
         </div>
         <div class="flex items-center gap-3 relative z-10 font-mono text-xs">
@@ -1136,7 +1218,7 @@ def generate_dashboard(raw_dir, output_html):
                 <div class="relative z-10 space-y-4">
                     <div class="flex items-center justify-between">
                         <h3 class="font-black text-xs uppercase tracking-widest text-slate-400">Clinical Assurance Gate</h3>
-                        <span class="pill px-2 py-0.5 border rounded-md text-[9px] font-bold uppercase tracking-wider bg-slate-800/40 border-slate-700/50 text-slate-300">v0.4.0</span>
+                        <span class="pill px-2 py-0.5 border rounded-md text-[9px] font-bold uppercase tracking-wider bg-slate-800/40 border-slate-700/50 text-slate-300">{version_label}</span>
                     </div>
                     
                     <div class="flex items-center gap-3">
@@ -1177,13 +1259,13 @@ def generate_dashboard(raw_dir, output_html):
                 <div id="left-view-comp" class="space-y-2.5 overflow-y-auto flex-1 no-scrollbar pr-1 text-xs">
                     <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/50">
                         <div class="flex justify-between font-bold text-[10px] text-slate-600 mb-1">
-                            <span>CAP MOM.36000</span><span class="text-emerald-600">VERIFIED</span>
+                            <span>CAP MOM.36000</span><span class="{_status_class(reproducibility_status)}">{reproducibility_status.upper()}</span>
                         </div>
                         <p class="text-slate-500 text-[11px]">Pinning Docker SHA digests ensures deterministic clinical outputs.</p>
                     </div>
                     <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/50">
                         <div class="flex justify-between font-bold text-[10px] text-slate-600 mb-1">
-                            <span>FDA Cybersecurity Guideline</span><span class="text-emerald-600">VERIFIED</span>
+                            <span>FDA Cybersecurity Guideline</span><span class="{_status_class(syft_status)}">{syft_status.upper()}</span>
                         </div>
                         <p class="text-slate-500 text-[11px]">Software Bill of Materials (SBOM) mapped via Syft CycloneDX manifests.</p>
                     </div>
@@ -1308,16 +1390,16 @@ def generate_dashboard(raw_dir, output_html):
                         <h4 class="text-xs font-extrabold text-slate-700 uppercase mb-2">Quality Checker Checks</h4>
                         <div class="grid grid-cols-3 gap-3 text-xs font-semibold">
                             <div class="p-2.5 bg-white border border-slate-200 rounded-lg flex justify-between">
-                                <span>nf-core lint</span><span class="text-emerald-600 font-extrabold">PASSED</span>
+                                <span>nf-core lint</span><span class="{_status_class(nfcore_status)} font-extrabold">{nfcore_status.upper()}</span>
                             </div>
                             <div class="p-2.5 bg-white border border-slate-200 rounded-lg flex justify-between">
-                                <span>R Audit</span><span class="{ 'text-emerald-600' if data['metrics']['sast_issues'] == 0 else 'text-amber-600' } font-extrabold">
-                                    { "PASSED" if data['metrics']['sast_issues'] == 0 else "WARNING" }
+                                <span>R Audit</span><span class="{_status_class(r_audit_agg_status)} font-extrabold">
+                                    {r_audit_agg_status.upper()}
                                 </span>
                             </div>
                             <div class="p-2.5 bg-white border border-slate-200 rounded-lg flex justify-between">
-                                <span>Python Audit</span><span class="{ 'text-emerald-600' if len(data['secrets']) == 0 else 'text-amber-600' } font-extrabold">
-                                    { "PASSED" if len(data['secrets']) == 0 else "WARNING" }
+                                <span>Python Audit</span><span class="{_status_class(python_audit_agg_status)} font-extrabold">
+                                    {python_audit_agg_status.upper()}
                                 </span>
                             </div>
                         </div>
@@ -1475,14 +1557,14 @@ def generate_dashboard(raw_dir, output_html):
     <!-- Thin Cockpit Footer -->
     <div class="flex flex-col gap-2 p-3 bg-slate-100 rounded-xl border border-slate-200 text-[10px] text-slate-500 font-medium flex-shrink-0 leading-tight">
         <div class="flex flex-col md:flex-row justify-between items-center w-full gap-2">
-            <div>© 2026 Jyotirmoy Das | quindecagon Clinical Security Framework | v0.4.0</div>
+            <div>© 2026 Jyotirmoy Das | quindecagon Clinical Security Framework | {version_label}</div>
             <div class="font-mono bg-white px-2 py-0.5 rounded border border-slate-200 select-all">Report Fingerprint: {genuity_fingerprint}</div>
         </div>
     </div>
 
     <script>
         // Raw data: JSON objects stored as-is. No pre-rendering.
-        const RAW_DATA_FILES = {json.dumps(raw_files_embedded)};
+        const RAW_DATA_FILES = {safe_raw_json};
 
         // ─── Populate File Picker ──────────────────────────────────────────────
         const picker = document.getElementById('telemetry-file-picker');

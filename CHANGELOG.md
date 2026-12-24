@@ -4,7 +4,37 @@ All notable changes to the **quindecagon** Clinical Pipeline Integrity & Securit
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to Semantic Versioning.
 
-## [0.5.0] - 2026-10-02
+## [0.6.0] - 2026-12-24
+
+### Added
+- **Threat Model, Unit Tests & Pre-Commit Security Hooks**:
+  - Added repository threat model (`THREAT-MODEL.md`) covering principals, assets, 6 attack surfaces, and enforced invariants.
+  - Added `tests/` unit test suite (29 tests across CLI, workflow generation, container discovery, scoring, and HTML dashboard rendering) and wired `pytest -v` into `.github/workflows/ci.yml`.
+  - Added `.pre-commit-config.yaml` with Gitleaks, Bandit, Black, Flake8, hygiene checks, and pre-push `pytest`.
+- **Shared Scoring & Config-Level Container Discovery**:
+  - Extracted shared compliance grading, SARIF parsing, Gitleaks filtering, Cosign verification, SHA-256 fingerprinting, and LaTeX/Markdown escaping into `quindecagon/scoring.py`.
+  - Added `quindecagon/discover.py` (wired into `discover_containers.sh`) supporting multi-line and ternary Nextflow container expressions, `nextflow config -flat` resolution, and strict OCI image regex validation.
+  - Bundled default `quindecagon/config/gitleaks.toml` (`useDefault = true`).
+
+### Security
+- **Two-Container Local Isolation & Two-Job CI Isolation**:
+  - Split `docker_run.sh` and `run_all_checks.sh` (`--phase static` / `--phase containers`) into two containers: Phase 1 runs static pipeline analyzers with `--network=none`, no Docker socket, and no secrets; Phase 2 runs container scanners without mounting `/target`, after host-side OCI re-validation of `raw/images.txt`.
+  - Split `.github/workflows/pipeline-audit.yml` and the generated standalone workflow in `workflow.py` into a non-root read-only `quindecagon-audit` job (`contents: read`, `persist-credentials: false`) and a separate `deploy-badges` job (`contents: write`) that downloads only `badges_data/`.
+- **Tool & Report Hardening**:
+  - Added `--isolated` to `flake8` (CI and `run_flake8.sh`), `parse_settings = FALSE` to `lintr::lint()` (`run_r_audit.sh`), and `--config` + `--gitleaks-ignore-path=/dev/null` + `--redact` to Gitleaks (removing raw `gitleaks.json` from CI artifact uploads).
+  - Blocked implicit `$CWD/.env` and `$CWD/cosign.pub` auto-loading inside `TARGET_DIR`, allowlisted forwarded `.env` keys in `docker_run.sh`, mounted `/app/scripts` and `/app/report.qmd` read-only, and added symlink traversal checks to `create_workflow()`.
+  - Eliminated Stored XSS in `generate_html_dashboard.py` (full `html.escape` + `<script>` JSON neutralization), removed the external Tailwind CDN in favor of self-contained offline CSS, and added single-pass LaTeX/Markdown escaping in `report.qmd`.
+  - Removed `--insecure-ignore-tlog` from `check_cosign.sh`, replaced `curl | bash` pipes in `Dockerfile` with download-then-verify optional SHA-256 build args, pinned Snyk CLI version, and tightened `/opt/tinytex` permissions (`chmod -R a+rX` + `chown pipeline:pipeline`).
+
+### Fixed
+- Fixed `run_nfcore_lint.sh` `|| true` swallowing non-zero exit codes, `report.qmd` Cosign `"verified"` substring false positives, and `check_reproducibility.sh` decoy comment bypasses.
+- Fixed `generate_html_dashboard.py` loading `bandit_raw.json`, handling `--skip-trivy` via `images.txt`, binding Regulatory Matrix and SAST summary badges to real tool statuses, and honoring `cosign.json` `unsigned` counts and failed Domain A summaries.
+- Fixed fail-open error handling in `run_trivy.sh`, `run_snyk.sh`, `run_docker_scout.sh`, and `run_syft_grype.sh`, `has_r_manifest` preservation for local `quindecagon report`, `quindecagon audit --skip-*` flag forwarding, and version synchronization (`0.5.0`).
+- Removed unused runtime dependencies (`pandas`, `tabulate`) from `pyproject.toml` and deleted unused `quindecagon/scripts/run_flake8_json.sh`.
+
+---
+
+## [0.6.0] - 2026-10-02
 
 ### Added
 - **Native CI Workflow Generation & Setup CLI**:

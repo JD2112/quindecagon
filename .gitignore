@@ -90,6 +90,13 @@ UPDATE.md
 quindecagon.egg-info/
 discussions/
 reports/
-
+manuscript/
+Code-Security/
 workflow_create.md
 issues.md
+Publication.md
+THREAT-SOLUTION.md
+FINAL-REPORT.md
+ROADMAP.md
+AUDIT-REPORT.md
+audit.sarif

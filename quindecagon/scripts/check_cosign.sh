@@ -11,8 +11,12 @@ if ! command -v cosign &> /dev/null; then
   exit 0
 fi
 
-# Auto-discover all container images from the pipeline
-IMAGES=$(discover_containers "${PIPELINE_DIR}")
+# Read pre-discovered container images from Phase 1 if present, else discover
+if [ -s "${RAW_DIR}/images.txt" ]; then
+  IMAGES=$(grep -E '^[a-zA-Z0-9][a-zA-Z0-9._/-]*(:[a-zA-Z0-9._-]+)?(@sha256:[a-f0-9]{64})?$' "${RAW_DIR}/images.txt" | grep -v '\.\.' | sort -u)
+else
+  IMAGES=$(discover_containers "${PIPELINE_DIR}")
+fi
 
 if [ -z "$IMAGES" ]; then
   echo "⚠️ No container images found in pipeline config."
@@ -26,16 +30,30 @@ SIGNED=0
 UNSIGNED=0
 RESULTS="[]"
 
+# Determine verification mode once before looping
+VERIFY_MODE="key"
+if [ -z "${COSIGN_PUBLIC_KEY}" ] || [ ! -f "${COSIGN_PUBLIC_KEY}" ]; then
+  if [ -n "${COSIGN_CERT_IDENTITY_REGEXP}" ] && [ -n "${COSIGN_CERT_OIDC_ISSUER}" ]; then
+    VERIFY_MODE="keyless"
+  else
+    echo "⚠️ No COSIGN_PUBLIC_KEY or keyless OIDC identity configured. Skipping Cosign verification."
+    echo '{"status": "skipped", "reason": "No COSIGN_PUBLIC_KEY or keyless OIDC identity configured"}' > "${RAW_DIR}/cosign.json"
+    exit 0
+  fi
+fi
+
 while IFS= read -r IMG; do
   echo "  🔍 Verifying: $IMG"
   
-  SAFE_NAME=$(echo "$IMG" | sed 's|[/:@]|_|g')
+  SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
   
-  if [ -n "${COSIGN_PUBLIC_KEY}" ] && [ -f "${COSIGN_PUBLIC_KEY}" ]; then
+  if [ "$VERIFY_MODE" = "key" ]; then
     cosign verify --key "${COSIGN_PUBLIC_KEY}" "$IMG" > "${RAW_DIR}/cosign_${SAFE_NAME}.txt" 2>&1
   else
-    # Attempt keyless verification
-    cosign verify "$IMG" --insecure-ignore-tlog > "${RAW_DIR}/cosign_${SAFE_NAME}.txt" 2>&1
+    cosign verify \
+      --certificate-identity-regexp "${COSIGN_CERT_IDENTITY_REGEXP}" \
+      --certificate-oidc-issuer "${COSIGN_CERT_OIDC_ISSUER}" \
+      "$IMG" > "${RAW_DIR}/cosign_${SAFE_NAME}.txt" 2>&1
   fi
   
   if [ $? -eq 0 ]; then

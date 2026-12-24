@@ -22,7 +22,7 @@ echo "🔍 Running Flake8 Python code quality linter on ${PIPELINE_DIR}..."
 
 #flake8 --exclude=.nf-core,work,venv,.venv,node_modules,tests,docs,site-packages,reports,report-check,.git,assets,build,dist --ignore=E501,W503 --format=json --output-file="${RAW_DIR}/flake8_raw.json" --exit-zero "${PIPELINE_DIR}" 2>/dev/null
 
-flake8 --exclude=.nf-core,work,venv,.venv,node_modules,tests,docs,site-packages,reports,report-check,.git,assets,build,dist \
+flake8 --isolated --exclude=.nf-core,work,venv,.venv,node_modules,tests,docs,site-packages,reports,report-check,.git,assets,build,dist \
        --ignore=E501,W503 \
        --format=json \
        --output-file="${RAW_DIR}/flake8_raw.json" \

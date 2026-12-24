@@ -166,7 +166,44 @@ def main():
         save_file(dashboard_path, new_dash)
         print("  ✅ Updated quindecagon/scripts/generate_html_dashboard.py")
 
-    # 5. Update CHANGELOG.md latest release header
+    # 5. Update docker_run.sh, workflow.py, and pipeline-audit.yml
+    docker_run_path = os.path.join(base_dir, "quindecagon", "scripts", "docker_run.sh")
+    docker_run_content = load_file(docker_run_path)
+    if docker_run_content:
+        new_docker_run = re.sub(
+            r'(VERSION=")([^"]+)(")',
+            rf"\g<1>{new_version}\g<3>",
+            docker_run_content,
+            count=1,
+        )
+        save_file(docker_run_path, new_docker_run)
+        print("  ✅ Updated quindecagon/scripts/docker_run.sh")
+
+    workflow_path = os.path.join(base_dir, "quindecagon", "workflow.py")
+    workflow_content = load_file(workflow_path)
+    if workflow_content:
+        new_workflow = re.sub(
+            r"(jd21/quindecagon:)([^\"']+)",
+            rf"\g<1>{new_version}",
+            workflow_content,
+        )
+        save_file(workflow_path, new_workflow)
+        print("  ✅ Updated quindecagon/workflow.py")
+
+    pipeline_audit_path = os.path.join(
+        base_dir, ".github", "workflows", "pipeline-audit.yml"
+    )
+    pipeline_audit_content = load_file(pipeline_audit_path)
+    if pipeline_audit_content:
+        new_pipeline_audit = re.sub(
+            r"(jd21/quindecagon:)([^\"'\s]+)",
+            rf"\g<1>{new_version}",
+            pipeline_audit_content,
+        )
+        save_file(pipeline_audit_path, new_pipeline_audit)
+        print("  ✅ Updated .github/workflows/pipeline-audit.yml")
+
+    # 6. Update CHANGELOG.md latest release header
     changelog_content = load_file(changelog_path)
     if changelog_content:
         # If there's an exact match of the old version in the latest release header (e.g. ## [0.3.1])

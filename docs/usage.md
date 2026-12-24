@@ -5,7 +5,7 @@ hide:
 
 # Usage Guide
 
-**quindecagon** is packaged as a standard Python distribution and is fully containerized inside a hardened, minimal Ubuntu base image (`jd21/quindecagon:0.3.1`). This guide details how to configure, execute, and adapt audits to your local bioinformatics workflows.
+**quindecagon** is packaged as a standard Python distribution and is fully containerized inside a hardened, minimal Ubuntu base image (`jd21/quindecagon:0.6.0`). This guide details how to configure, execute, and adapt audits to your local bioinformatics workflows.
 
 ---
 
@@ -21,10 +21,10 @@ To run the audit on a Nextflow pipeline folder, execute the host helper script:
 
 ### What happens under the hood?
 
-1.  **Dynamic Socket Mapping**: The script probes the group ID (GID) of the host Docker socket `/var/run/docker.sock` inside the container namespace and attaches it via `--group-add`. This grants the container's non-root `pipeline` user secure permission to run local-daemon scans.
-2.  **Target Mounting**: Mounts your Nextflow pipeline directory read-only to `/target` inside the sandbox.
-3.  **Local-First Verification**: Automatically discovers all container images used in the pipeline configs and generates SBOMs locally using `syft docker:<img_name>` to guarantee fast, unauthenticated, 100% offline scanning.
-4.  **Report Delivery**: Writes compiled PDF and HTML reports deterministically to `reports/<pipeline_name>_<timestamp>/final/`.
+1.  **Two-Container Isolation**: **Phase 1** runs static pipeline analyzers (`nextflow config`, `nf-core lint`, R, Python, Semgrep, Gitleaks) inside an isolated container with `--network=none`, no Docker socket, and no secrets, with `/target` mounted read-only. **Phase 2** re-validates discovered image references on the host and runs container scanners (`Trivy`, `Snyk`, `Docker Scout`, `Syft`/`Grype`, `Cosign`) and report generation with `/var/run/docker.sock` attached — without mounting `/target`.
+2.  **Dynamic Socket Mapping**: In Phase 2, the script probes the group ID (GID) of `/var/run/docker.sock` inside the container namespace and attaches it via `--group-add`, granting the unprivileged `pipeline` user permission for local-daemon scans.
+3.  **Local-First Verification**: Automatically discovers container images via `quindecagon/discover.py` and generates SBOMs locally using `syft docker:<img_name>`.
+4.  **Report Delivery**: Writes compiled PDF and 100% offline HTML reports deterministically to `reports/<pipeline_name>_<timestamp>/final/`.
 
 ---
 
@@ -55,6 +55,8 @@ In clinical laboratory validation cycles, some SaaS-dependent checks or R depend
 To run an audit in a strictly air-gapped clinical laboratory environment (which requires bypassing SaaS egress tools like Snyk and Docker Scout), run:
 
 ```bash
+quindecagon audit --skip-snyk --skip-docker-scout /path/to/pipeline
+# or via the helper script:
 ./quindecagon/scripts/docker_run.sh --skip-snyk --skip-docker-scout /path/to/pipeline
 ```
 
@@ -81,7 +83,9 @@ Clone the repository and install the framework in editable development mode:
 ```bash
 git clone https://github.com/JD2112/quindecagon.git
 cd quindecagon
-pip install -e .
+pip install -e ".[dev]"
+pytest -v
+pre-commit install
 ```
 
 ### Local Audit Execution
@@ -147,4 +151,4 @@ jobs:
       deploy-badges: true
 ```
 
-The workflow runs Quindecagon inside `jd21/quindecagon:0.4.0` in root mode, generates dynamic JSON endpoints, and commits them to the target repo's `badges` branch for live Shields.io endpoint badges.
+The workflow runs Quindecagon inside `jd21/quindecagon:0.5.0` as a non-root user (`contents: read`, `persist-credentials: false`), uploads `badges_data/`, and a separate `deploy-badges` job (`contents: write`) commits the JSON endpoints to the target repo's `badges` branch for live Shields.io endpoint badges.

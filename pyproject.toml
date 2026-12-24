@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quindecagon"
-version = "0.5.0"
+version = "0.6.0"
 authors = [
   { name="Jyotirmoy Das" },
 ]
@@ -18,9 +18,16 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-    "pandas",
-    "tabulate",
     "ipython",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pre-commit>=3.5",
+    "black>=24.0",
+    "flake8>=6.0",
+    "bandit>=1.7.5",
 ]
 
 [project.scripts]
@@ -34,3 +41,6 @@ quindecagon-report = "quindecagon.cli:generate_local"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["quindecagon*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

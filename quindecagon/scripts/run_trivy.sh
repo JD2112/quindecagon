@@ -11,8 +11,12 @@ if ! command -v trivy &> /dev/null; then
   exit 0
 fi
 
-# Auto-discover all container images from the pipeline
-IMAGES=$(discover_containers "${PIPELINE_DIR}")
+# Read pre-discovered container images from Phase 1 if present, else discover
+if [ -s "${RAW_DIR}/images.txt" ]; then
+  IMAGES=$(grep -E '^[a-zA-Z0-9][a-zA-Z0-9._/-]*(:[a-zA-Z0-9._-]+)?(@sha256:[a-f0-9]{64})?$' "${RAW_DIR}/images.txt" | grep -v '\.\.' | sort -u)
+else
+  IMAGES=$(discover_containers "${PIPELINE_DIR}")
+fi
 
 if [ -z "$IMAGES" ]; then
   echo "⚠️ No container images found in pipeline config."
@@ -29,7 +33,7 @@ while IFS= read -r IMG; do
   echo "  🔍 Scanning: $IMG"
   
   # Create a safe filename from the image name
-  SAFE_NAME=$(echo "$IMG" | sed 's|[/:@]|_|g')
+  SAFE_NAME=$(echo "$IMG" | sed 's/[^a-zA-Z0-9._-]/_/g')
   
   # Try to scan (Trivy will check local daemon and then registry)
   trivy image \
@@ -53,6 +57,7 @@ while IFS= read -r IMG; do
     
     if [ $? -ne 0 ]; then
        echo "    ❌ Could not scan $IMG (ensure it exists locally or is pullable)"
+       FAILED=1
        continue
     fi
   fi

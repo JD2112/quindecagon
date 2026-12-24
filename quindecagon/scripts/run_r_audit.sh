@@ -38,6 +38,7 @@ if (!has_jsonlite) {
 
 target_dir <- Sys.getenv("AUDIT_TARGET_DIR")
 raw_dir <- Sys.getenv("AUDIT_RAW_DIR")
+has_r_manifest <- file.exists(file.path(target_dir, "renv.lock")) || file.exists(file.path(target_dir, "DESCRIPTION"))
 
 # 1. Run lintr SAST
 lint_df <- data.frame()
@@ -55,7 +56,7 @@ if (has_lintr) {
     lint_list <- list()
     for (f in r_files) {
       tryCatch({
-        res_lint <- lintr::lint(f, linters = my_linters)
+        res_lint <- lintr::lint(f, linters = my_linters, parse_settings = FALSE)
         if (length(res_lint) > 0) {
           lint_list[[f]] <- as.data.frame(res_lint)
         }
@@ -137,7 +138,7 @@ out <- list(
 )
 
 jsonlite::write_json(out, file.path(raw_dir, "r_audit_raw.json"), auto_unbox = TRUE)
-jsonlite::write_json(list(status = status, issues = total_issues, lint_count = num_lints, vuln_count = num_vulns), file.path(raw_dir, "r_audit.json"), auto_unbox = TRUE)
+jsonlite::write_json(list(status = status, issues = total_issues, lint_count = num_lints, vuln_count = num_vulns, has_r_manifest = has_r_manifest), file.path(raw_dir, "r_audit.json"), auto_unbox = TRUE)
 ' > "${RAW_DIR}/r_audit.log" 2>&1
 
 if [ -f "${RAW_DIR}/r_audit.json" ]; then

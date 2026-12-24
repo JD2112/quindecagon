@@ -1,7 +1,7 @@
 ---
 title: " "
 #"quindecagon"
-#subtitle: "Clinical Pipeline Integrity & Security Framework (v0.4.0)"
+#subtitle: "Clinical Pipeline Integrity & Security Framework (v0.6.0)"
 date: " "
 # author: "Jyotirmoy Das
 
@@ -51,13 +51,13 @@ format:
         \renewcommand{\footrulewidth}{0.4pt}
         \fancyhead[L]{\small\textit{quindecagon: Clinical Security Framework}}
         \fancyhead[R]{}
-        \fancyfoot[L]{\small quindecagon | v0.4.0}
+        \fancyfoot[L]{\small quindecagon | v0.6.0}
         \fancyfoot[R]{\thepage}
         \fancypagestyle{plain}{
           \fancyhf{}
           \renewcommand{\headrulewidth}{0pt}
           \renewcommand{\footrulewidth}{0.4pt}
-          \fancyfoot[L]{\small quindecagon | v0.4.0}
+          \fancyfoot[L]{\small quindecagon | v0.6.0}
           \fancyfoot[R]{\thepage}
         }
 metadata:
@@ -89,9 +89,24 @@ metadata:
 #| echo: false
 #| output: asis
 import os
+import sys
 import json
-import pandas as pd
+import html as html_lib
 from IPython.display import Markdown, display
+
+_pkg_parent = os.path.abspath(os.path.join(os.getcwd(), ".."))
+if _pkg_parent not in sys.path:
+    sys.path.insert(0, _pkg_parent)
+
+from quindecagon.scoring import (
+    escape_latex_text,
+    escape_md_cell,
+    evaluate_clinical_compliance,
+    filter_gitleaks_findings,
+    generate_report_fingerprint,
+    is_cosign_verified,
+    parse_sarif_docker_scout,
+)
 
 # Read raw_dir from environment variable (set by generate_report.sh).
 raw_dir = os.environ.get('SECURITY_RAW_DIR', "reports/raw")
@@ -129,22 +144,6 @@ def fmt_status(status_val):
             return f"<span style='color:#f57c00; font-weight:bold;'>{status_str}</span>"
         else: # Skipped / Not Run
             return f"<span style='color:#757575; font-weight:bold;'>{status_str}</span>"
-
-def generate_report_fingerprint(r_dir):
-    try:
-        import hashlib
-        import glob
-        # Find all json and txt files in raw_dir
-        files = sorted(glob.glob(os.path.join(r_dir, "*")))
-        hasher = hashlib.sha256()
-        for fpath in files:
-            if os.path.isfile(fpath) and not fpath.endswith('report.html'):
-                # Hash the file content
-                with open(fpath, 'rb') as f:
-                    hasher.update(f.read())
-        return hasher.hexdigest()
-    except Exception:
-        return "N/A"
 
 def format_word_breaks(s, is_code=True):
     if not s:
@@ -289,75 +288,6 @@ def get_tool_version(tool_name):
     return fallbacks.get(tool_name, 'Unknown')
 
 
-def parse_sarif_docker_scout(path):
-    """
-    Parses a SARIF JSON file from docker-scout and returns counts of Critical and High severity vulnerabilities.
-    """
-    counts = {'C': 0, 'H': 0, 'M': 0, 'L': 0}
-    try:
-        with open(path, 'r') as f:
-            sarif = json.load(f)
-        
-        rules_map = {}
-        for run in sarif.get('runs', []):
-            driver = run.get('tool', {}).get('driver', {})
-            for rule in driver.get('rules', []):
-                rule_id = rule.get('id')
-                if rule_id:
-                    rules_map[rule_id] = rule
-            
-            for res in run.get('results', []):
-                rule_id = res.get('ruleId')
-                rule = rules_map.get(rule_id, {}) if rule_id else {}
-                
-                severity = None
-                tags = rule.get('properties', {}).get('tags', [])
-                for t in tags:
-                    if 'severity:' in t.lower():
-                        parts = t.split(':')
-                        if len(parts) > 1:
-                            severity = parts[1].strip().upper()
-                            break
-                
-                if not severity:
-                    severity = res.get('properties', {}).get('cvssv3_severity')
-                
-                if not severity:
-                    severity = rule.get('properties', {}).get('cvssv3_severity')
-
-                if not severity:
-                    cvss = res.get('properties', {}).get('cvssv3_score') or rule.get('properties', {}).get('cvssv3_score')
-                    if cvss:
-                        try:
-                            score = float(cvss)
-                            if score >= 9.0: severity = 'CRITICAL'
-                            elif score >= 7.0: severity = 'HIGH'
-                            elif score >= 4.0: severity = 'MEDIUM'
-                            else: severity = 'LOW'
-                        except: pass
-                
-                if not severity:
-                    level = res.get('level', 'warning').lower()
-                    if level == 'error':
-                        severity = 'HIGH'
-                    elif level == 'warning':
-                        severity = 'MEDIUM'
-                    else:
-                        severity = 'LOW'
-                
-                if severity:
-                    s_char = severity.strip().upper()[0]
-                    if s_char in counts:
-                        counts[s_char] += 1
-                    else:
-                        if 'CRIT' in severity.upper(): counts['C'] += 1
-                        elif 'HIGH' in severity.upper(): counts['H'] += 1
-                        elif 'MED' in severity.upper(): counts['M'] += 1
-                        elif 'LOW' in severity.upper(): counts['L'] += 1
-    except:
-        pass
-    return counts
-
 def get_detailed_vulns(img_name):
     """Returns detailed counts per tool with robust filename and JSON parsing."""
     safe_name_new = img_name.replace('/', '_').replace(':', '_').replace('@', '_')
@@ -437,8 +367,9 @@ def get_detailed_vulns(img_name):
     path = find_file("cosign", ".txt")
     if path:
         results['cosign']['status'] = 1
-        with open(path, 'r') as f:
-            if "verified" in f.read().lower(): results['cosign']['status'] = 0
+        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+            if is_cosign_verified(f.read()):
+                results['cosign']['status'] = 0
             
     return results
 
@@ -481,27 +412,19 @@ def get_status_info(file):
                     elif status == 'warning': comment = f"Found {issues} code quality / styling issues"
                 elif file == 'gitleaks.json':
                     gitleaks_path = os.path.join(raw_dir, "gitleaks_findings.json")
-                    if os.path.exists(gitleaks_path):
+                    if status != 'skipped' and os.path.exists(gitleaks_path):
                         with open(gitleaks_path, 'r') as f:
                             raw_findings = json.load(f)
-                            seen = set()
-                            findings = []
-                            binary_or_report_exts = ('.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.tar', '.gz', '.bam', '.sam', '.bai', '.fastq', '.fq', '.vcf', '.qmd', '.html', '.css', '.svg', '.webp', '.lock')
-                            for r in raw_findings:
-                                filepath = r.get('File', '')
-                                if filepath.lower().endswith(binary_or_report_exts) or 'reports/' in filepath or 'report-check/' in filepath or '.git/' in filepath or 'docs/' in filepath or 'site/' in filepath or 'containers/docker/' in filepath:
-                                    continue
-                                key = (filepath, r.get('StartLine', ''), r.get('RuleID', ''))
-                                if key not in seen:
-                                    seen.add(key)
-                                    findings.append(r)
-                            leaks = len(findings)
+                            leaks = len(filter_gitleaks_findings(raw_findings))
                             if leaks == 0:
                                 status_label = 'Passed'
                                 comment = "No active hardcoded credentials or API keys found"
                             else:
                                 status_label = 'Failed'
                                 comment = f"CRITICAL: Found {leaks} active hardcoded secrets!"
+                    elif status == 'skipped':
+                        status_label = 'Skipped'
+                        comment = data.get('reason', 'Skipped')
                     else:
                         if status == 'passed':
                             status_label = 'Passed'
@@ -643,16 +566,20 @@ if os.path.exists(r_path):
     except: pass
 
 r_json_path = os.path.join(raw_dir, "r_audit.json")
+has_r_manifest = None
 if os.path.exists(r_json_path):
     try:
         with open(r_json_path, 'r') as f:
             r_data = json.load(f)
+            if 'has_r_manifest' in r_data:
+                has_r_manifest = bool(r_data.get('has_r_manifest'))
             if r_data.get('status') == 'skipped':
                 lintr_status = oyster_status = riskmetric_status = "Skipped"
                 lintr_comment = oyster_comment = riskmetric_comment = r_data.get('reason', 'No R files found')
     except: pass
 
-has_r_manifest = os.path.exists("/target/renv.lock") or os.path.exists("/target/DESCRIPTION")
+if has_r_manifest is None:
+    has_r_manifest = os.path.exists("/target/renv.lock") or os.path.exists("/target/DESCRIPTION")
 if not has_r_manifest and lintr_status not in ["Skipped", "Not Run"]:
     oyster_status = "Skipped"
     oyster_comment = "Skipped: no renv.lock or DESCRIPTION file found"
@@ -697,131 +624,26 @@ domain_tools = {
     ]
 }
 
-failed_per_domain = {dom: [name for name, stat, comm in domain_tools[dom] if stat == 'Failed'] for dom in ['A', 'B', 'C', 'D']}
-total_failed_tools = sum(len(fails) for fails in failed_per_domain.values())
-failed_domains_count = sum(1 for fails in failed_per_domain.values() if len(fails) > 0)
-skipped_tools_list = [name for dom in ['A', 'B', 'C', 'D'] for name, stat, comm in domain_tools[dom] if stat == 'Skipped']
-warned_tools_list = [name for dom in ['A', 'B', 'C', 'D'] for name, stat, comm in domain_tools[dom] if stat == 'Warning']
+_compliance = evaluate_clinical_compliance({
+    dom: [(name, stat) for name, stat, _comm in domain_tools[dom]]
+    for dom in ['A', 'B', 'C', 'D']
+})
+failed_per_domain = _compliance['failed_per_domain']
+skipped_tools_list = _compliance['skipped_tools']
+warned_tools_list = _compliance['warned_tools']
+bypass_override_reasons = _compliance['bypass_override_reasons']
+compliance_level = _compliance['level']
+compliance_emoji = _compliance['emoji']
+compliance_impact = _compliance['impact']
+compliance_class = _compliance['css_class']
 
-# 4-Level Evaluation Engine
-# 1. FAILED / BLOCKED: > 2 tools failed from >= 2 domains
-if total_failed_tools > 2 and failed_domains_count >= 2:
-    compliance_level = "FAILED / BLOCKED"
-    compliance_emoji = "🔴"
-    compliance_impact = "Immediate Pipeline Suspension. Disallowed for patient diagnostics under CAP/CLIA guidelines."
-    compliance_class = "failed"
-    compliance_color = "#721c24"
-    compliance_back = "#f8d7da"
-    compliance_border = "#f5c6cb"
-    ltx_back = "red!5!white"
-    ltx_frame = "red!75!black"
-# 2. WARNING: > 1 tools failed from > 1 domains, OR exactly 2 tools failed in 1 domain
-elif (total_failed_tools > 1 and failed_domains_count > 1) or any(len(fails) >= 2 for fails in failed_per_domain.values()):
-    compliance_level = "WARNING"
-    compliance_emoji = "🟠"
-    compliance_impact = "Systemic Deficiencies / Concentrated Quality Risks. Requires URGENT REVIEW and remediation before re-validation."
-    compliance_class = "warning"
-    compliance_color = "#c2410c"
-    compliance_back = "#fff7ed"
-    compliance_border = "#ea580c"
-    ltx_back = "orange!5!white"
-    ltx_frame = "orange!80!black"
-# 3. APPROVED WITH LIMITATIONS: Exactly 1 tool failed in any domain, all other domains pass
-elif total_failed_tools == 1:
-    compliance_level = "APPROVED WITH LIMITATIONS"
-    compliance_emoji = "🟡"
-    compliance_impact = "Conditional Clinical Use Allowed. Requires a documented 30-day Corrective and Preventive Action (CAPA) plan for the isolated failure."
-    compliance_class = "warning"
-    compliance_color = "#856404"
-    compliance_back = "#fff3cd"
-    compliance_border = "#ffeeba"
-    ltx_back = "yellow!5!white"
-    ltx_frame = "yellow!60!orange"
-# 4. APPROVED: 0 failed tools (warnings/skips allowed)
-else:
-    compliance_level = "APPROVED"
-    compliance_emoji = "🟢"
-    compliance_impact = "Full Clinical Certification. The pipeline satisfies core security validation gates and is certified for routine variant diagnostics."
-    compliance_class = "passed"
-    compliance_color = "#155724"
-    compliance_back = "#d4edda"
-    compliance_border = "#c3e6cb"
-    ltx_back = "green!5!white"
-    ltx_frame = "green!60!black"
-
-# Check for Domain Incompletion (if all tools in any domain are skipped or not run)
-domain_unverified = False
-for dom, tools in domain_tools.items():
-    active_count = sum(1 for name, stat, comm in tools if stat in ['Passed', 'Failed', 'Warning'])
-    if active_count == 0:
-        domain_unverified = True
-
-# --- SCIENTIFIC COMPLIANCE BYPASS OVERRIDES ---
-# Get skipped counts per domain
-skipped_per_domain = {dom: sum(1 for name, stat, comm in tools if stat == 'Skipped') for dom, tools in domain_tools.items()}
-total_skipped_tools = len(skipped_tools_list)
-
-bypass_override_failed = False
-bypass_override_limitations = False
-bypass_override_warning = False
-bypass_override_reasons = []
-
-# 1. Zero-Bypass Pillar: Secrets Auditing (Domain D)
-if skipped_per_domain['D'] > 0:
-    bypass_override_failed = True
-    bypass_override_reasons.append("HIPAA compliance breach: Secrets and Credentials scanning (Gitleaks) bypassed.")
-
-# 2. Domain B Reproducibility Bypass Limit (Max 1 skip allowed)
-if skipped_per_domain['B'] > 1:
-    bypass_override_limitations = True
-    bypass_override_reasons.append(f"Reproducibility validation severely restricted ({skipped_per_domain['B']} skipped in Domain B).")
-
-# 3. Domain A Supply Chain Bypass Limit (Max 2 skips allowed)
-if skipped_per_domain['A'] > 2:
-    bypass_override_limitations = True
-    bypass_override_reasons.append(f"Supply Chain validation severely restricted ({skipped_per_domain['A']} skipped in Domain A).")
-
-# 4. Domain C Code SAST Bypass Limit (Max 2 skips allowed)
-if skipped_per_domain['C'] > 2:
-    bypass_override_limitations = True
-    bypass_override_reasons.append(f"Static code integrity checks severely restricted ({skipped_per_domain['C']} skipped in Domain C).")
-
-# 5. Entire Domain Unverified (Domain Completeness - 100% skipped in any domain)
-if domain_unverified:
-    bypass_override_failed = True
-    bypass_override_reasons.append("Complete verification blank: One or more clinical domains have zero active checkers (100% skipped).")
-
-# Apply Overrides (Capping at lower levels)
-if bypass_override_failed:
-    compliance_level = "FAILED / BLOCKED"
-    compliance_emoji = "🔴"
-    compliance_impact = "Immediate Pipeline Suspension. Disallowed for patient diagnostics under CAP/CLIA guidelines due to complete domain bypasses."
-    compliance_class = "failed"
-    compliance_color = "#721c24"
-    compliance_back = "#f8d7da"
-    compliance_border = "#f5c6cb"
-    ltx_back = "red!5!white"
-    ltx_frame = "red!75!black"
-elif bypass_override_warning and compliance_level in ["APPROVED", "APPROVED WITH LIMITATIONS"]:
-    compliance_level = "WARNING"
-    compliance_emoji = "🟠"
-    compliance_impact = "Systemic Verification Gaps. Bypassing critical controls prevents safe clinical approval."
-    compliance_class = "warning"
-    compliance_color = "#c2410c"
-    compliance_back = "#fff7ed"
-    compliance_border = "#ea580c"
-    ltx_back = "orange!5!white"
-    ltx_frame = "orange!80!black"
-elif bypass_override_limitations and compliance_level == "APPROVED":
-    compliance_level = "APPROVED WITH LIMITATIONS"
-    compliance_emoji = "🟡"
-    compliance_impact = "Conditional Clinical Use Allowed. Restricting quality gates (e.g. domain bypasses) limits clinical accreditation."
-    compliance_class = "warning"
-    compliance_color = "#856404"
-    compliance_back = "#fff3cd"
-    compliance_border = "#ffeeba"
-    ltx_back = "yellow!5!white"
-    ltx_frame = "yellow!60!orange"
+_style_map = {
+    "FAILED / BLOCKED": ("#721c24", "#f8d7da", "#f5c6cb", "red!5!white", "red!75!black"),
+    "WARNING": ("#c2410c", "#fff7ed", "#ea580c", "orange!5!white", "orange!80!black"),
+    "APPROVED WITH LIMITATIONS": ("#856404", "#fff3cd", "#ffeeba", "yellow!5!white", "yellow!60!orange"),
+    "APPROVED": ("#155724", "#d4edda", "#c3e6cb", "green!5!white", "green!60!black"),
+}
+compliance_color, compliance_back, compliance_border, ltx_back, ltx_frame = _style_map[compliance_level]
 
 # Construct Actionable Deficiencies list
 caveats = []
@@ -867,7 +689,7 @@ if os.path.exists(metadata_path):
 timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 print(f"# quindecagon: Clinical Pipeline Integrity & Security Report {{.unnumbered}}\n")
-print("This report presents the clinical validation results compiled by the **quindecagon** Clinical Pipeline Integrity & Security Framework (v0.4.0). quindecagon employs a comprehensive, 'defense-in-depth' architecture synthesizing outputs from 15 specialized security, quality-assurance, and supply-chain auditing instruments. Designed specifically for molecular diagnostics and CAP/CLIA/HIPAA-regulated bioinformatics environments, this automated audit eliminates container tag drift, detects static code vulnerabilities, identifies hardcoded secrets, and mathematically guarantees the end-to-end reproducibility of clinical pipelines.\n")
+print("This report presents the clinical validation results compiled by the **quindecagon** Clinical Pipeline Integrity & Security Framework (v0.6.0). quindecagon employs a comprehensive, 'defense-in-depth' architecture synthesizing outputs from 15 specialized security, quality-assurance, and supply-chain auditing instruments. Designed specifically for molecular diagnostics and CAP/CLIA/HIPAA-regulated bioinformatics environments, this automated audit eliminates container tag drift, detects static code vulnerabilities, identifies hardcoded secrets, and mathematically guarantees the end-to-end reproducibility of clinical pipelines.\n")
 fmt = os.environ.get('QUARTO_FORMAT', 'html')
 if fmt in ['latex', 'pdf']:
     print(f"**Report Formats**: [Open Interactive HTML Cockpit Dashboard (report.html)](report.html) | [View Clinical PDF Certificate (report.pdf)](report.pdf)\n")
@@ -885,8 +707,7 @@ if fmt in ['latex', 'pdf']:
         print("\\textbf{Actionable Audit Caveats \\& Deficiencies}:")
         print("\\begin{itemize}")
         for cav in caveats:
-            # Escape LaTeX symbols safely
-            esc_cav = cav.replace('%', '\\%').replace('_', '\\_').replace('&', '\\&').replace('$', '\\$')
+            esc_cav = escape_latex_text(cav)
             print(f"\\item {esc_cav}")
         print("\\end{itemize}")
     print("\\end{tcolorbox}\n")
@@ -900,14 +721,14 @@ else:
         print('<p><strong>Actionable Audit Caveats & Deficiencies:</strong></p>')
         print('<ul style="margin-bottom: 0;">')
         for cav in caveats:
-            print(f'<li>{cav}</li>')
+            print(f'<li>{html_lib.escape(str(cav), quote=True)}</li>')
         print('</ul>')
     print('</div>\n')
 
 print("### Audited Pipeline Metadata {.unnumbered}\n")
 print("| Metadata Parameter | Value |")
 print("| :--- | :--- |")
-print(f"| **Target Pipeline / Folder** | `{meta_name}` |")
+print(f"| **Target Pipeline / Folder** | `{escape_md_cell(meta_name)}` |")
 
 fmt = os.environ.get('QUARTO_FORMAT', 'html')
 if fmt in ['latex', 'pdf']:
@@ -1129,7 +950,7 @@ if os.path.exists(nfcore_path):
                 # If reason is present, display it in a tcolorbox note style or markdown callout
                 print("::: {.callout-note}\n")
                 print(f"### Nextflow Linting Note / Warning\n")
-                print(f"{reason}\n")
+                print(f"{escape_md_cell(reason)}\n")
                 print(":::\n")
             else:
                 passed = nf_data.get('passed', [])
@@ -1186,8 +1007,8 @@ if os.path.exists(nfcore_path):
                             msg_str = " ".join([str(x) for x in msg])
                         else:
                             msg_str = str(msg)
-                        msg_str = msg_str.replace('\n', ' ')
-                        print(f"| `{status_type}` | **{rule}** | {msg_str} |")
+                        msg_str = escape_md_cell(msg_str)
+                        print(f"| `{escape_md_cell(status_type)}` | **{escape_md_cell(rule)}** | {msg_str} |")
                     print("\n: Detailed nf-core lint findings {tbl-colwidths=\"[15, 25, 60]\"}\n")
                     if len(findings) > 10: print(f"*Note: Showing top 10 of {len(findings)} issues. [View full list in raw/nfcore_lint.json]*\n")
                 else:
@@ -1225,12 +1046,12 @@ if os.path.exists(semgrep_path):
                     fname = format_word_breaks(os.path.basename(r.get('path', '')), is_code=False)
                     line = r.get('start', {}).get('line', '')
                     sev = r.get('extra', {}).get('severity', '')
-                    msg = r.get('extra', {}).get('message', '').replace('\n', ' ')
+                    msg = escape_md_cell(r.get('extra', {}).get('message', ''))
                     fmt = os.environ.get('QUARTO_FORMAT', 'html')
                     if fmt in ['latex', 'pdf']:
-                        print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | {sev} | {msg} |")
+                        print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | {escape_md_cell(sev)} | {escape_latex_text(r.get('extra', {}).get('message', '').replace(chr(10), ' '))} |")
                     else:
-                        print(f"| `{fname}` | {line} | {sev} | {msg} |")
+                        print(f"| `{fname}` | {line} | {escape_md_cell(sev)} | {msg} |")
                 print("\n: Semgrep SAST Findings {tbl-colwidths=\"[30, 10, 20, 40]\"}\n")
                 if len(results) > 10: print(f"*Note: Showing top 10 of {len(results)} issues. [View full list in raw/semgrep_raw.json]*\n")
     except Exception as e:
@@ -1275,14 +1096,14 @@ if os.path.exists(bandit_path):
                     line = r.get('line_number', '')
                     sev = r.get('issue_severity', '')
                     conf = r.get('issue_confidence', '')
-                    text = r.get('issue_text', '').replace('\n', ' ')
+                    text = escape_md_cell(r.get('issue_text', ''))
                     
-                    sev_fmt = f"**{sev}**" if sev == "HIGH" else sev
+                    sev_fmt = f"**{escape_md_cell(sev)}**" if sev == "HIGH" else escape_md_cell(sev)
                     fmt = os.environ.get('QUARTO_FORMAT', 'html')
                     if fmt in ['latex', 'pdf']:
-                        print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | {sev_fmt} | {conf} | {text} |")
+                        print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | {sev_fmt} | {escape_md_cell(conf)} | {escape_latex_text(r.get('issue_text', '').replace(chr(10), ' '))} |")
                     else:
-                        print(f"| `{fname}` | {line} | {sev_fmt} | {conf} | {text} |")
+                        print(f"| `{fname}` | {line} | {sev_fmt} | {escape_md_cell(conf)} | {text} |")
                 print("\n: Bandit Python SAST Findings {tbl-colwidths=\"[25, 10, 15, 15, 35]\"}\n")
                 if len(results) > 10: print(f"*Note: Showing top 10 of {len(results)} issues. [View full list in raw/bandit_raw.json]*\n")
     except Exception as e:
@@ -1326,12 +1147,12 @@ if os.path.exists(flake8_path):
                         line = item.get('line_number', '')
                         col = item.get('column_number', '')
                         code = item.get('code', '')
-                        text = item.get('text', '').replace('\n', ' ')
+                        text = escape_md_cell(item.get('text', ''))
                         fmt = os.environ.get('QUARTO_FORMAT', 'html')
                         if fmt in ['latex', 'pdf']:
-                            print(f"| `\\texttt{{{base_fname}}}`{{=latex}} | {line} | {col} | `\\texttt{{{code}}}`{{=latex}} | {text} |")
+                            print(f"| `\\texttt{{{base_fname}}}`{{=latex}} | {line} | {col} | `\\texttt{{{format_word_breaks(code)}}}`{{=latex}} | {escape_latex_text(item.get('text', '').replace(chr(10), ' '))} |")
                         else:
-                            print(f"| `{base_fname}` | {line} | {col} | `{code}` | {text} |")
+                            print(f"| `{base_fname}` | {line} | {col} | `{escape_md_cell(code)}` | {text} |")
                     print("\n: Flake8 Code Quality & Stability Warnings {tbl-colwidths=\"[25, 10, 10, 15, 40]\"}\n")
                     if len(critical_items) > 10: print(f"*Note: Showing top 10 of {len(critical_items)} issues. [View full list in raw/flake8_raw.json]*\n")
                 else:
@@ -1393,26 +1214,7 @@ if os.path.exists(gitleaks_path):
             if not raw_findings:
                 print("**[PASS] No hardcoded secrets, API keys, or private tokens found.**\n")
             else:
-                seen = set()
-                findings = []
-                binary_or_report_exts = (
-                    '.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.tar', '.gz', 
-                    '.bam', '.sam', '.bai', '.fastq', '.fq', '.vcf', '.qmd', 
-                    '.html', '.css', '.svg', '.webp', '.lock'
-                )
-                for r in raw_findings:
-                    filepath = r.get('File', '')
-                    # Filter out binary files, logs, config cache, docs, and reports
-                    if filepath.lower().endswith(binary_or_report_exts) or 'reports/' in filepath or 'report-check/' in filepath or '.git/' in filepath or 'docs/' in filepath or 'site/' in filepath or 'containers/docker/' in filepath:
-                        continue
-                    
-                    line = r.get('StartLine', '')
-                    rule = r.get('RuleID', '')
-                    # Deduplicate: Only report the leak once per file, line, and rule ID
-                    key = (filepath, line, rule)
-                    if key not in seen:
-                        seen.add(key)
-                        findings.append(r)
+                findings = filter_gitleaks_findings(raw_findings)
                 
                 if not findings:
                     print("**[PASS] No active hardcoded secrets, API keys, or private tokens found (excluding binary assets and scan reports).**\n")
@@ -1424,21 +1226,20 @@ if os.path.exists(gitleaks_path):
                         fname = format_word_breaks(os.path.basename(r.get('File', '')), is_code=False)
                         line = r.get('StartLine', '')
                         rule = r.get('RuleID', '')
-                        # Prevent pipe characters in raw match/desc from breaking the Markdown table
-                        desc = r.get('Description', '').replace('\n', ' ').replace('|', '\\|')
+                        desc = escape_md_cell(r.get('Description', ''))
                         
                         # Fetch the match or secret and safely redact it
                         secret_val = r.get('Secret', '') or r.get('Match', '') or 'REDACTED'
-                        # Standardize to a safe string and escape pipes
-                        secret = str(secret_val).replace('\n', ' ').replace('|', '\\|')
+                        # Standardize to a safe string and escape pipes/special chars
+                        secret = str(secret_val).replace('\n', ' ')
                         if len(secret) > 40:
                             secret = secret[:37] + "..."
                         
                         fmt = os.environ.get('QUARTO_FORMAT', 'html')
                         if fmt in ['latex', 'pdf']:
-                            print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | `\\texttt{{{rule}}}`{{=latex}} | {desc} | `\\texttt{{{secret}}}`{{=latex}} |")
+                            print(f"| `\\texttt{{{fname}}}`{{=latex}} | {line} | `\\texttt{{{format_word_breaks(rule)}}}`{{=latex}} | {escape_latex_text(r.get('Description', '').replace(chr(10), ' '))} | `\\texttt{{{format_word_breaks(secret)}}}`{{=latex}} |")
                         else:
-                            print(f"| `{fname}` | {line} | `{rule}` | {desc} | `{secret}` |")
+                            print(f"| `{fname}` | {line} | `{escape_md_cell(rule)}` | {desc} | `{escape_md_cell(secret)}` |")
                     print("\n: Gitleaks Findings {tbl-colwidths=\"[20, 10, 20, 30, 20]\"}\n")
                     if len(findings) > 10: print(f"*Note: Showing top 10 of {len(findings)} issues. [View full list in raw/gitleaks_findings.json]*\n")
     except Exception as e:
@@ -1513,12 +1314,13 @@ if os.path.exists(r_path):
                     print("| :--- | :--- | :--- | :--- | :--- |")
                     v_items = vulns if isinstance(vulns, list) else [dict(zip(vulns, t)) for t in zip(*vulns.values())]
                     for v in v_items[:10]:
-                        pkg = v.get('package', '')
-                        ver = v.get('version', '')
-                        title = v.get('title', v.get('id', ''))
-                        cvss = v.get('cvssScore', '')
-                        desc = v.get('description', '').replace('\n', ' ')
-                        if len(desc) > 80: desc = desc[:77] + "..."
+                        pkg = escape_md_cell(v.get('package', ''))
+                        ver = escape_md_cell(v.get('version', ''))
+                        title = escape_md_cell(v.get('title', v.get('id', '')))
+                        cvss = escape_md_cell(v.get('cvssScore', ''))
+                        desc_raw = str(v.get('description', '')).replace('\n', ' ')
+                        if len(desc_raw) > 80: desc_raw = desc_raw[:77] + "..."
+                        desc = escape_md_cell(desc_raw)
                         print(f"| **{pkg}** | `{ver}` | {title} | **{cvss}** | {desc} |")
                     print("\n: R oysteR Findings {tbl-colwidths=\"[20, 15, 20, 15, 30]\"}\n")
                     if len(v_items) > 10: print(f"*Note: Showing top 10 of {len(v_items)} issues. [View full list in raw/r_audit_raw.json]*\n")
@@ -1530,11 +1332,11 @@ if os.path.exists(r_path):
                     print("| :--- | :--- | :--- | :--- |")
                     r_items = risks if isinstance(risks, list) else [dict(zip(risks, t)) for t in zip(*risks.values())]
                     for rk in r_items[:10]:
-                        pkg = rk.get('package', '')
-                        ver = rk.get('version', '')
-                        score = rk.get('pkg_score', '')
+                        pkg = escape_md_cell(rk.get('package', ''))
+                        ver = escape_md_cell(rk.get('version', ''))
+                        score = escape_md_cell(rk.get('pkg_score', ''))
                         try:
-                            f_score = float(score)
+                            f_score = float(rk.get('pkg_score', ''))
                             status_desc = "⚠️ High Risk" if f_score < 0.5 else "✅ Safe"
                         except (ValueError, TypeError):
                             status_desc = "Unknown"
@@ -1757,11 +1559,11 @@ from IPython.display import display, Latex
 import os
 from datetime import datetime
 current_date = datetime.now().strftime("%Y-%m-%d %H:%M")
-footer_text = f"© 2026 Jyotirmoy Das | quindecagon | Clinical Security Framework v0.4.0 | Generated on {current_date}"
+footer_text = f"© 2026 Jyotirmoy Das | quindecagon | Clinical Security Framework v0.6.0 | Generated on {current_date}"
 
 # 1. Raw LaTeX block: Passed unmodified to PDF/LaTeX compiler, ignored by HTML writer
 print("```{=latex}")
-print(f"\\begin{{center}}\\footnotesize\\textcolor[rgb]{{0.4,0.4,0.4}}{{\\textcopyright{{}} 2026 Jyotirmoy Das \\textbar{{}} quindecagon \\textbar{{}} Clinical Security Framework v0.3.0 \\textbar{{}} Generated on {current_date}}}\\end{{center}}")
+print(f"\\begin{{center}}\\footnotesize\\textcolor[rgb]{{0.4,0.4,0.4}}{{\\textcopyright{{}} 2026 Jyotirmoy Das \\textbar{{}} quindecagon \\textbar{{}} Clinical Security Framework v0.5.0 \\textbar{{}} Generated on {current_date}}}\\end{{center}}")
 print("```\n")
 
 # 2. Raw HTML block: Passed unmodified to HTML dashboard writer, ignored by PDF/LaTeX writer
